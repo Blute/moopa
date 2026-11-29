@@ -21,7 +21,9 @@ when someone does (Moopa's rules, "Keep the database asleep"):
   pool after 10 idle minutes, and at its 5-second default the first request after a quiet spell could fail with
   "failed to create PostgreSQL pool: timed out waiting for connection". Don't lower it.
 
-`/healthz` deliberately doesn't query the database.
+`/healthz` deliberately doesn't query the database: point uptime monitors at it, not at the home page. Public pages,
+the home page above all, should avoid querying the database for visitors who aren't signed in (Moopa's rules, "Keep
+the database asleep"): bots request them around the clock, and a HEAD request runs the page's `get` just as a GET does.
 
 ---
 

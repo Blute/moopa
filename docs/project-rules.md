@@ -78,6 +78,10 @@ clock, or for every visitor, keeps it awake and is paid for every hour of every 
     sleeps. The starter has it; keep it, and check it in any project that didn't come from the starter.
 - Put such work where it needs no database: in memory, at the edge, or done when someone asks for it rather than on
   a clock.
+- Avoid querying the database on public pages for visitors who aren't signed in, the home page above all. Uptime
+  monitors, link checkers and crawlers request them around the clock, with GET or HEAD (a HEAD runs the page's `get`),
+  so a query there can keep the database awake. Prefer content written in the route or held in memory, and when a
+  public page has to query, say so to the user.
 - When the user does decide, say so in a comment beside the job or the code, naming the decision, so it isn't read
   as precedent.
 

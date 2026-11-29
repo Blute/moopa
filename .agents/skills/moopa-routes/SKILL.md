@@ -161,6 +161,7 @@ Moopa routes HTTP methods directly to CFC functions with matching names. A `GET`
 | HTTP Method | Function Called | How It's Triggered |
 |-------------|---------------|-------------------|
 | `GET` (no endpoint) | `get()` | Browser navigation, direct URL |
+| `HEAD` (no endpoint) | `get()` | Link checkers, uptime monitors, crawlers. The engine sends `get()`'s status and headers without the body |
 | `POST` (no endpoint) | `post()` | Direct POST (e.g. webhooks, external services) |
 | via `req({endpoint: 'load'})` | `load()` | Frontend `req()` adds `?x-endpoint=load` |
 | via `req({endpoint: 'save', body: ...})` | `save()` | Frontend `req()` adds `?x-endpoint=save` |

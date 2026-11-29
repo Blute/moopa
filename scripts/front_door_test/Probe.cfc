@@ -9,4 +9,10 @@
         <cfreturn true />
     </cffunction>
 
+    <cffunction name="requestEndpoint" access="public" returntype="string" output="false" hint="_requestEndpoint, callable from the harness.">
+        <cfargument name="method" type="string" required="true" />
+        <cfargument name="headers" type="struct" required="true" />
+        <cfreturn _requestEndpoint(argumentCollection = arguments) />
+    </cffunction>
+
 </cfcomponent>
