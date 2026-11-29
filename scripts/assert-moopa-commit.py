@@ -22,8 +22,12 @@ def main():
     moopa = code / 'moopa'
     recorded = code / 'moopa-commit.txt'
 
+    # An empty code/moopa (the submodule not checked out) isn't a repository, and git would walk up to the project's
+    # own: only a checkout whose top is code/moopa itself names Moopa's commit.
+    top = subprocess.run(['git', '-C', str(moopa), 'rev-parse', '--show-toplevel'], capture_output=True, text=True)
     ran = subprocess.run(['git', '-C', str(moopa), 'rev-parse', 'HEAD'], capture_output=True, text=True)
-    if ran.returncode != 0:
+    if (not moopa.is_dir() or top.returncode != 0 or ran.returncode != 0
+            or pathlib.Path(top.stdout.strip()).resolve() != moopa.resolve()):
         print(f'{moopa} is not a git checkout (git submodule update --init).', file=sys.stderr)
         return 1
     commit = ran.stdout.strip()

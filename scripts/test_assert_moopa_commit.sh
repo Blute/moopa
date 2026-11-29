@@ -36,6 +36,11 @@ git -C "$tmpdir/code/moopa" -c user.name=test -c user.email=test@example.com com
 expect refuse "code/moopa moved without a sync" "but code/moopa is at"
 rm -rf "$tmpdir/code/moopa/.git"
 expect refuse "code/moopa that isn't a checkout" "is not a git checkout"
+# The project is a repository and code/moopa is an empty folder in it: git would answer with the project's commit.
+git -C "$tmpdir" init -q
+git -C "$tmpdir" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m project
+git -C "$tmpdir" rev-parse HEAD > "$tmpdir/code/moopa-commit.txt"
+expect refuse "an empty code/moopa inside the project's repository" "is not a git checkout"
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)"; exit 1; }
 echo "assert-moopa-commit.py holds."
