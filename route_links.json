@@ -4,6 +4,7 @@
   ],
   "/account/signins": [],
   "/sysadmin/app_summary": [],
+  "/sysadmin/build": [],
   "/sysadmin/components": [
     "/sysadmin/theme"
   ],
