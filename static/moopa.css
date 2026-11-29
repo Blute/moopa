@@ -109,9 +109,10 @@
   --control-pad-x: 0.75rem;
   --control-font: var(--text-base);
   --control-radius: var(--radius-md);
-  --control-bg: var(--surface);             /* a field's and a plain button's ground */
+  --control-bg: var(--surface);             /* the ground of a field, a combobox, a signature pad and a plain button, on the page */
   --control-border: var(--hairline-strong); /* and their edge; transparent for controls that read by their fill alone */
-  --card-control-bg: var(--control-bg);     /* their ground inside a card, section, metrics or row-card: a theme whose cards and controls share a fill sets the other one here */
+  --card-control-bg: var(--control-bg);     /* their ground inside a card, section, metrics, row-card or alert: a theme whose cards and controls share a fill sets the other one here */
+  --surface-control-bg: var(--control-bg);  /* and on a floating surface (a dialog, drawer, dropdown menu or toast), wherever it sits in the page */
   --badge-border: var(--hairline);          /* a plain badge's edge */
   --btn-radius: var(--radius-pill);
   --btn-pad-x: 1rem;
@@ -305,10 +306,14 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
 /* ---------------------------------------------------------------------
    Card
    --------------------------------------------------------------------- */
-/* A control inside one of the page's containers takes its ground from --card-control-bg, which is --control-bg
-   unless a theme says otherwise. A theme whose cards and controls share a fill (grey fields on a white page, in
-   grey cards) names the other fill there, so a field never disappears into its card. */
-.card, .section, .metrics, .row-card { --control-bg: var(--card-control-bg); }
+/* A control takes its ground from what it sits on. Inside one of the page's containers, or an alert, that is
+   --card-control-bg; on a floating surface it is --surface-control-bg. Both are --control-bg unless a theme says
+   otherwise. A theme whose cards and controls share a fill (grey fields on a white page, in grey cards) names
+   the other fill for cards, so a field never disappears into its card. The floating surfaces come second: one
+   opened from inside a card (an edit dialog in a list's card) paints its own ground, so its controls take the
+   surface's, not the card's. */
+.card, .section, .metrics, .row-card, .alert { --control-bg: var(--card-control-bg); }
+.modal, .drawer, .dropdown-menu, .toast { --control-bg: var(--surface-control-bg); }
 .card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -837,7 +842,7 @@ button.list-row { width: 100%; text-align: left; }
 .input-narrow { max-width: 10rem; }
 .textarea-auto { overflow-y: auto; resize: none; min-height: 3em; max-height: 25em; }
 .combo { position: relative; }
-.combo-shell { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-height: var(--control-h); padding: 0.125rem 2.25rem 0.125rem calc(var(--control-pad-x) - 0.25rem); border: 1px solid var(--hairline-strong); border-radius: var(--control-radius); background: var(--surface); cursor: text; transition: border-color 150ms ease, box-shadow 150ms ease; }
+.combo-shell { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; min-height: var(--control-h); padding: 0.125rem 2.25rem 0.125rem calc(var(--control-pad-x) - 0.25rem); border: 1px solid var(--control-border); border-radius: var(--control-radius); background: var(--control-bg); cursor: text; transition: border-color 150ms ease, box-shadow 150ms ease; }
 .combo-shell.is-sm { min-height: var(--control-h-sm); }
 .combo-shell:focus-within { border-color: var(--signal); box-shadow: var(--focus-halo); }
 .combo-shell > input { flex: 1 1 6rem; min-width: 4rem; border: 0; outline: 0; background: transparent; padding: 0.125rem 0.25rem; font-size: var(--control-font); color: var(--ink); }
@@ -895,7 +900,7 @@ button.list-row { width: 100%; text-align: left; }
 .terms .input { width: 3.5rem; text-align: center; padding: 0; }
 .btn-touch { min-height: 3.25rem; padding: 0 1.5rem; font-size: var(--text-md); border-radius: var(--radius-lg); }
 .btn-touch:active { transform: scale(0.99); }
-.signature { display: flex; align-items: center; justify-content: center; min-height: 6rem; border: 1px dashed var(--hairline-strong); border-radius: var(--radius-md); background: var(--surface); cursor: crosshair; touch-action: none; }
+.signature { display: flex; align-items: center; justify-content: center; min-height: 6rem; border: 1px dashed var(--control-border); border-radius: var(--radius-md); background: var(--control-bg); cursor: crosshair; touch-action: none; }
 .signature.is-signed { border-style: solid; }
 .stepper { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .stepper > li { flex: 1 1 9rem; display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; padding: 0 0.75rem; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface); color: var(--ink-mute); font-size: var(--text-sm); font-weight: 500; cursor: default; min-width: 0; }
@@ -935,6 +940,7 @@ button.list-row { width: 100%; text-align: left; }
   --card-border: var(--shell-line);
   --control-bg: var(--shell-bg);
   --card-control-bg: var(--shell-bg);
+  --surface-control-bg: var(--shell-bg);
   --control-border: var(--shell-line);
   --badge-border: var(--shell-line);
   --ink: var(--shell-ink);
