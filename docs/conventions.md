@@ -1,0 +1,234 @@
+# Conventions
+
+How a Moopa project is built: its code, its files and its local runs. These belong to Moopa's layer of a project's
+rules ([project-rules.md](project-rules.md)), at `code/moopa/docs/conventions.md` in every project, and change when
+the project moves its Moopa submodule. A project departs from one only by an override at the top of its `AGENTS.md`
+that names the convention and says why. Paths here are the project's.
+
+**Before writing code, check if a Moopa skill covers it.** Skills are the authoritative reference for how work should
+be done in a Moopa project. If a skill exists for the task, use it rather than improvising.
+
+---
+
+## Waking the database
+
+Two settings in `code/www/.cfconfig.json` keep a hosted database asleep when nobody uses it, and let it wake cleanly
+when someone does (Moopa's rules, "Keep the database asleep"):
+
+- `"session": {"reapIntervalSecs": 0}` turns off RustCFML's session reaper. Left on, it removes expired sessions from
+  the database every 60 seconds, and the database never sleeps. Don't remove it.
+- The `project` datasource's `connectionTimeout` (30 seconds) covers a sleeping database waking: RustCFML drops a
+  pool after 10 idle minutes, and at its 5-second default the first request after a quiet spell could fail with
+  "failed to create PostgreSQL pool: timed out waiting for connection". Don't lower it.
+
+`/healthz` deliberately doesn't query the database.
+
+---
+
+## Running locally
+
+- **Start with `make up`** and stop with `make down`, never a bare `docker compose up`: `make up` makes the HTTPS
+  certificate the browser trusts first. Each app runs in its own container, and Caddy routes
+  `https://<app>.localhost/` to it.
+- **The project has no database of its own.** Its **dev database**, named by `PROJECT_DSN_*` in `.env`, is outside
+  it. With an operator, `OPERATOR-RULES.md` ("Running a project locally") says where it is, how to make an empty one,
+  and when it may be refreshed from production. `/setup/` runs only on an empty dev database.
+- **A second local run beside another** (another worktree, or another project using 443) sets its own
+  `COMPOSE_PROJECT_NAME`, `MOOPA_HTTPS_PORT` and `MOOPA_HTTP_PORT` in its `.env`, never in `moopa.json`. Its apps are
+  then `https://<app>.localhost:<MOOPA_HTTPS_PORT>/`. Worktrees share the project's dev database. Browsers don't
+  separate cookies by port: if two local runs on the same hostname sign each other out, use a separate browser profile
+  for one.
+
+---
+
+## Moopa-first Mindset
+
+- **Use framework helpers** such as `db.save`, `db.search`, `db.read`, and `db.select` for standard CRUD.
+- **Return JSON from PostgreSQL** where appropriate using `row_to_json`, `json_agg`, and related PostgreSQL JSON functions.
+- **Use table definitions** for schema.
+- **Write forms inline** with the components in Moopa's `moopa.js` (the `moopa-components` skill), not
+  `<cf_control>` or `<cf_table_controls>`.
+- **Use `req()`** for frontend-to-backend calls. A refusal is a 4xx answer marked `X-Refusal: true` with an
+  `error`; a dialog that shows it passes `req({ …, handlesRefusals: true })` so `req()` doesn't also toast it
+  (`moopa-routes`, Refusals).
+- **Use `<cfqueryparam>`** for every SQL parameter.
+- **Use Moopa's classes and tokens** (Moopa's `docs/design.md`) for every page; the project's look is token overrides in `code/www/_static/theme.css`. No colour literals or utility classes in routes.
+- **Use Font Awesome `<i>` elements** for icons (the `icons` skill) — not Iconify, Lucide, or legacy `<cf_icon>`.
+- **Default app routes to secure access** unless deliberately opened.
+
+---
+
+## Package Layout
+
+A project uses Moopa packages rather than the older `/project` layout.
+
+Common package roots:
+
+- `code/moopa/` — core framework package
+- `code/apps/hub/` — hub app package
+- `code/shared/` — project-wide tables, routes, tags, libraries
+- `code/www/` — web root and top-level `Application.cfc`
+
+Routes can be loaded from package route directories such as:
+
+- `code/apps/hub/routes/`
+- `code/moopa/routes/`
+- `code/shared/routes/`
+
+Table definitions can be loaded from package table directories such as:
+
+- `code/shared/tables/`
+- `code/apps/{app}/tables/`
+- `code/moopa/tables/`
+
+Custom tags are loaded from configured tag mappings such as:
+
+- `code/apps/{APP_NAME}/tags/`
+- `code/shared/tags/`
+- `code/moopa/tags/`
+
+---
+
+## Key Local Skills
+
+| Skill | When to use |
+|-------|-------------|
+| `moopa-routes` | Creating or modifying routes, endpoints, access control, frontend `req()` calls |
+| `moopa-table-definitions` | Creating tables, adding fields, defining schema |
+| `moopa-components` | Form fields, pickers, uploads and admin lists: inline markup bound to the components in `moopa.js` |
+| `moopa-queries` | Writing CFML/PostgreSQL queries, JSON aggregation, `db.select()` |
+| `moopa-search` | Search endpoints, trigram search, JSONB search |
+| `design-foundations` | UI layout, spacing, hierarchy, alerts, cards, and component composition |
+| `alpine` | Alpine components, `$refs`, modals, scoping, interactive UI |
+| `icons` | Font Awesome icons: markup, styles, navs |
+| `assets-management` | File uploads, signed assets, R2/Cloudflare architecture |
+| `sql-files` | SQL file naming and organisation in `config/sql/` |
+| `route-map` | Adding, moving or deleting a route, or changing the links a page renders: keeps `route_links.json` in step |
+
+If an external/global skill is available for browser automation, use it for UI testing rather than guessing from markup.
+
+---
+
+## Skills
+
+A skill is a local instruction set stored in a `SKILL.md` file.
+
+### Available local skills
+
+All skills under this directory are available to agents that support local skill discovery:
+
+- `.agents/skills/*/SKILL.md`
+
+Skill name resolution:
+
+- Skill name = immediate folder name under `.agents/skills`.
+- Examples:
+  - `.agents/skills/alpine/SKILL.md` => `alpine`
+  - `.agents/skills/moopa-components/SKILL.md` => `moopa-components`
+
+### How to use skills
+
+- If the user names a skill, use that skill for the turn.
+- If the task clearly matches a skill's description, use that skill even if not explicitly named.
+- Use the minimal set of skills needed.
+- Read the skill's `SKILL.md` before implementing.
+- Resolve relative paths referenced by a skill relative to that skill's folder.
+- Load extra references only as needed; do not bulk-load unrelated files.
+- If a named skill is missing or unreadable, say so briefly and proceed with the best fallback.
+
+---
+
+## Forms
+
+A page writes its form in its own route: the markup inline, with Moopa's classes, and the behaviour from the
+components in Moopa's `moopa.js` (`numberInput`, `dateQuick`, `comboSingle`, `fileUpload`, `adminList` and the rest).
+Read the `moopa-components` skill before building or changing a form, and see each component working, with markup
+to copy, at System → Components (`/sysadmin/components`).
+
+- `moopa.js` also brings `req()`, toasts and the filter helpers; `moopa_layout` loads it.
+- A component Moopa lacks, or an option one lacks, is added to `moopa.js` in a Moopa pull request, never copied into
+  the project.
+- Give filters/forms sensible max widths; do not let simple inputs sprawl across the full viewport.
+- Use toasts (`window.toast`, from `moopa.js`) for transient success/error feedback instead of permanent inline success alerts.
+
+`<cf_control>`, `<cf_table_controls>` and their control templates are Moopa's legacy forms, kept for older projects
+(the `moopa-controls` skill). Don't start a form with them.
+
+---
+
+## Design
+
+Read `DESIGN.md` and Moopa's `docs/design.md` before UI work.
+
+- Pages render in `<cf_layout_default>` (`code/apps/{app}/tags/layout_default.cfm`), a thin wrapper around Moopa's `moopa_layout`.
+- Markup uses Moopa's primitives: `page`, `page-header`, `card`, `btn`, `field`, `table`, `stack`, `cluster`…
+- The project's look is `code/www/_static/theme.css`: token overrides only. Check it at System → Theme.
+- There is no CSS build. Styles a screen needs and Moopa lacks go in a `<style>` block on that page using tokens; a component a second project could use belongs in Moopa.
+
+Core composition rule: never put cards inside cards unless genuinely unavoidable. Use alerts, sections, dividers, list rows, or subtle panels inside a card instead.
+
+---
+
+## Route Patterns
+
+- Route CFC file path determines the URL within its package mount.
+- Every route CFC needs a unique `key` UUID.
+- Generate UUIDs with `uuidgen`.
+- Page endpoints (`get`) output HTML.
+- Data endpoints (`load`, `save`, `search`, `delete`, etc.) return JSON-compatible data.
+- After adding/renaming route functions, re-init the app.
+- Each package lists its routes, and the pages each links to, in `route_links.json` beside `routes/` (System → Route Access draws its map from it). Update it with the `route-map` skill whenever a route or its links change; `moopa-checks` fails when it is out of step.
+- Use route/package metadata for access control; do not leave sensitive routes open by accident.
+
+## System Filter Layouts
+
+- Use the `moopa-routes` skill's filter layout standards for hub/system pages.
+- Top filter cards are the default for simple table/list pages with one to three filters.
+- Left filter sidebars are only for complex/exploratory pages with grouped filters, counts, summaries, or more than three controls.
+- Do not invent ad-hoc filter bars inside data card headers; filters belong in a standard top card or standard left sidebar.
+- Page actions such as New, Re-init, or destructive actions belong in the page header, not in filter cards.
+
+---
+
+## Table Definitions
+
+- Use `int4` for integers, not `int`.
+- Use `timestamptz` for timestamps, not plain `timestamp`.
+- `id`, `created_at`, and `last_updated_at` are framework-managed.
+- Many-to-many fields should normally be saved through `application.lib.db.save()` on the parent record with the relationship field populated as an array of foreign IDs.
+- Avoid manually inserting into bridge tables unless there is a specific, justified migration/repair reason.
+
+---
+
+## Read-modify-save
+
+When reading a record to modify and save back:
+
+- Use `sql_type="simple"` and `returnFormat="cfml"` where appropriate.
+- Avoid saving condensed FK structs back into scalar FK fields.
+- JSONB columns are handled by `db.save()`; do not pre-`serializeJSON()` ordinary values unless the API explicitly requires it.
+
+---
+
+## Database and Schema
+
+The project's dev database is outside it (Running locally, above).
+
+- Prefer Moopa schema tooling and table definitions for schema changes.
+- Use System → Schema (`/sysadmin/schema/`) to compare code definitions with the live database and generate SQL.
+- Moopa's `lib/schemaSync.cfc` marks every statement it returns `destructive`: true only for dropping a column the definitions no longer declare. System → Schema hides those until **Show destructive** is on, and refuses to render a statement without the flag (`code/moopa/docs/schema.md`).
+- Keep SQL files in `config/sql/` following the `sql-files` skill when scripts are needed.
+- Direct database inspection should be careful and read-only unless the user explicitly asks for a data/schema change.
+
+---
+
+## Browser/UI Validation
+
+For UI work:
+
+- Render the affected route in the browser.
+- Check browser console errors.
+- Check page errors.
+- Capture screenshots when visual polish is relevant.
+- Validate Alpine interactions, not just static HTML.
+- For JavaScript changes, run syntax checks such as `node --check` when applicable.
