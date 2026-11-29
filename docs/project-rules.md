@@ -7,8 +7,9 @@ How every Moopa project is worked on, whoever hosts it. These are the rules for 
 
 A project's rules come in three layers, all in its checkout, read in this order:
 
-1. **Moopa's:** this file, at `code/moopa/docs/project-rules.md` in every project. It changes when the project moves
-   its Moopa submodule.
+1. **Moopa's:** this file and [conventions.md](conventions.md) (how a project is built: its code, files and local
+   runs), at `code/moopa/docs/` in every project. They change when the project moves its Moopa submodule, so a
+   project's `AGENTS.md` holds only what is its own.
 2. **The operator's:** `OPERATOR-RULES.md` at the project's root. The operator is the organisation that owns the
    project's repository and hosts it. The file is the same in all its projects, and changes by pull request to all
    of them.
