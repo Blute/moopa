@@ -111,8 +111,8 @@
   --control-radius: var(--radius-md);
   --control-bg: var(--surface);             /* the ground of a field, a combobox, a signature pad and a plain button, on the page */
   --control-border: var(--hairline-strong); /* and their edge; transparent for controls that read by their fill alone */
-  --card-control-bg: var(--control-bg);     /* their ground inside a card, section, metrics, row-card or alert: a theme whose cards and controls share a fill sets the other one here */
-  --surface-control-bg: var(--control-bg);  /* and on a floating surface (a dialog, drawer, dropdown menu or toast), wherever it sits in the page */
+  --card-control-bg: var(--control-bg);     /* their ground inside a card, section, metrics or row-card, or a tinted alert: a theme whose cards and controls share a fill sets the other one here */
+  --surface-control-bg: var(--control-bg);  /* and on what paints --surface (a dialog, drawer, dropdown menu, toast or plain alert), wherever it sits in the page */
   --badge-border: var(--hairline);          /* a plain badge's edge */
   --btn-radius: var(--radius-pill);
   --btn-pad-x: 1rem;
@@ -306,14 +306,19 @@ code, pre, kbd, samp { font-family: var(--font-mono); }
 /* ---------------------------------------------------------------------
    Card
    --------------------------------------------------------------------- */
-/* A control takes its ground from what it sits on. Inside one of the page's containers, or an alert, that is
-   --card-control-bg; on a floating surface it is --surface-control-bg. Both are --control-bg unless a theme says
-   otherwise. A theme whose cards and controls share a fill (grey fields on a white page, in grey cards) names
-   the other fill for cards, so a field never disappears into its card. The floating surfaces come second: one
-   opened from inside a card (an edit dialog in a list's card) paints its own ground, so its controls take the
-   surface's, not the card's. */
-.card, .section, .metrics, .row-card, .alert { --control-bg: var(--card-control-bg); }
-.modal, .drawer, .dropdown-menu, .toast { --control-bg: var(--surface-control-bg); }
+/* A control takes its ground from what it sits on, and each ground that fills itself says which fill its
+   controls take:
+     the page                                              --control-bg
+     a container, a tinted alert or a callout (a soft fill)  --card-control-bg
+     a floating surface or a plain alert (--surface)        --surface-control-bg
+   The last two are --control-bg unless a theme says otherwise. A theme whose cards and controls share a fill
+   (grey fields on a white page, in grey cards) names the other fill for cards, so a field never disappears
+   into its card. The nearest ground wins, whatever it is nested in: a dialog opened from inside a card (an
+   edit dialog in a list's card) paints --surface, so its controls take the surface's fill, not the card's.
+   The tinted alerts come after the plain one, which they are also. */
+.card, .section, .metrics, .row-card { --control-bg: var(--card-control-bg); }
+.modal, .drawer, .dropdown-menu, .toast, .alert { --control-bg: var(--surface-control-bg); }
+.alert-info, .alert-success, .alert-warning, .alert-danger, .callout { --control-bg: var(--card-control-bg); }
 .card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
