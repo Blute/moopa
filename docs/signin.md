@@ -24,6 +24,17 @@ The app checks the signature, origin, state and expiry before signing anyone in.
 
 The Worker's settings are at the top of its file. The Google client's authorised redirect URI is the Worker's `/google/callback`.
 
+### Continue with Google locally
+
+A local run uses a development copy of the Worker, `https://auth-dev.moopa.app`. It only sends people back to `localhost` and `*.localhost`, and it signs with a published key, so a local run needs no setup and no secret:
+
+```bash
+MOOPA_AUTH_URL=https://auth-dev.moopa.app
+MOOPA_AUTH_KEY=moopa-local-development-only
+```
+
+Anyone can sign with that key, so an app that trusted it could be signed in to as anyone. Only `APP_ENVIRONMENT=development` trusts it: anywhere else the app turns Continue with Google off and logs why. A hosted app gets its own key from its operator's infrastructure.
+
 ## A project's routes
 
 The app's `/login/` route hands its `get` and `post` to Moopa, and `/login/logout/` signs out:
@@ -52,7 +63,7 @@ Everything else (the emailed link, the approve page, the waiting page's polling)
 | `SYSADMIN_EMAIL` | The hub's sysadmins. One without a usable hub profile still gets the link; approving it creates their profile, or enables it, so a new project's first sign-in needs no setup. Nothing changes until the link is approved. |
 | `TRUSTED_PROXY` | `cloudflare` (or `digitalocean`) when every request reaches the app through that proxy, which then sets the client headers itself. Only then does sign-in use its client address (for the per-IP limit) and, for Cloudflare with visitor location headers on, show roughly where a request came from. Unset: the connection's address and no location, as a client can send any header. |
 | Email | Sent with `lib/email.cfc` ([email.md](email.md)). Outside production every message goes to `SYSADMIN_EMAIL`. |
-| `MOOPA_AUTH_URL`, `MOOPA_AUTH_KEY` | The Google sign-in Worker's address and the key it signs with ([Continue with Google](#continue-with-google)). Both set: the sign-in page offers Google. |
+| `MOOPA_AUTH_URL`, `MOOPA_AUTH_KEY` | The Google sign-in Worker's address and the key it signs with ([Continue with Google](#continue-with-google)). Both set: the sign-in page offers Google. Locally, the development Worker's ([Continue with Google locally](#continue-with-google-locally)). |
 | `APP_ENVIRONMENT=development` | The waiting page also shows the link, so a local stack signs in without email. |
 
 ## How it holds up

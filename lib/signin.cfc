@@ -16,6 +16,8 @@
     <cfset variables.MAX_PER_EMAIL = 5 />  <!--- requests per email address per TTL_MINUTES --->
     <cfset variables.MAX_PER_IP = 20 />    <!--- requests per IP address per TTL_MINUTES --->
     <cfset variables.PATH = "/login/" />
+    <!--- The development Google sign-in Worker's key, published (docs/signin.md, "Continue with Google locally") --->
+    <cfset variables.GOOGLE_DEVELOPMENT_KEY = "moopa-local-development-only" />
 
     <cffunction name="init" access="public" returntype="any" output="false">
         <cfreturn this />
@@ -653,8 +655,20 @@
     --->
 
     <cffunction name="googleEnabled" access="private" returntype="boolean" output="false"
-        hint="Whether Continue with Google is set up: MOOPA_AUTH_URL and MOOPA_AUTH_KEY.">
-        <cfreturn len(trim(server.system.environment.MOOPA_AUTH_URL ?: "")) AND len(trim(server.system.environment.MOOPA_AUTH_KEY ?: "")) />
+        hint="Whether Continue with Google is set up: MOOPA_AUTH_URL and a key it may use (googleKey()).">
+        <cfreturn len(trim(server.system.environment.MOOPA_AUTH_URL ?: "")) AND len(googleKey()) />
+    </cffunction>
+
+    <cffunction name="googleKey" access="private" returntype="string" output="false"
+        hint="MOOPA_AUTH_KEY, the key assertions are signed with; empty if unset, or if it is the published development key outside development.">
+        <cfset var key = trim(server.system.environment.MOOPA_AUTH_KEY ?: "") />
+        <!--- The development sign-in Worker's key is published, so local runs need no setup. Anyone can sign with it:
+              an app that trusted it could be signed in to as anyone. Only APP_ENVIRONMENT=development may. --->
+        <cfif key EQ variables.GOOGLE_DEVELOPMENT_KEY AND NOT isDevelopment()>
+            <cflog file="signin" type="error" text="Google sign-in is off: MOOPA_AUTH_KEY is the published development key, and APP_ENVIRONMENT isn't development." />
+            <cfreturn "" />
+        </cfif>
+        <cfreturn key />
     </cffunction>
 
 
@@ -764,7 +778,12 @@
 
         <cfset var body = listFirst(arguments.assertion, ".") />
         <cfset var signature = listLen(arguments.assertion, ".") EQ 2 ? lCase(listLast(arguments.assertion, ".")) : "" />
-        <cfset var expected = lCase(hmac("moopa-google-assertion." & body, trim(server.system.environment.MOOPA_AUTH_KEY ?: ""), "HmacSHA256", "utf-8")) />
+        <cfset var key = googleKey() />
+        <cfif NOT len(key)>
+            <cflog file="signin" type="warning" text="Google sign-in: no key to check an assertion with." />
+            <cfreturn {} />
+        </cfif>
+        <cfset var expected = lCase(hmac("moopa-google-assertion." & body, key, "HmacSHA256", "utf-8")) />
         <cfif NOT len(signature) OR NOT sameText(expected, signature)>
             <cflog file="signin" type="warning" text="Google sign-in: assertion signature didn't match." />
             <cfreturn {} />
