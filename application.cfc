@@ -762,13 +762,7 @@
         <!------------------------------------------------
         DETERMINE ROUTE STUFF
         -------------------------------------------------->
-        <cfif structKeyExists(httpRequestData.headers, "X-Endpoint")>
-            <cfset local.endpoint = httpRequestData.headers["X-Endpoint"] />
-        <cfelseif structKeyExists(url, "X-Endpoint")>
-            <cfset local.endpoint = url[ "X-Endpoint"] />
-        <cfelse>
-            <cfset local.endpoint = cgi.REQUEST_METHOD />
-        </cfif>
+        <cfset local.endpoint = _requestEndpoint(method = cgi.REQUEST_METHOD, headers = httpRequestData.headers) />
 
         <!--- PROCESS THE ROUTE --->
         <cf_route route="#url.route#" endpoint="#local.endpoint#" returnContentVariable="routeContent" ignore_security=false />
@@ -801,6 +795,23 @@
             <cfcontent type="text/html" reset="true">
             <cfoutput>#trim(routeContent)#</cfoutput>
         </cfif>
+    </cffunction>
+
+
+    <cffunction name="_requestEndpoint" access="private" returntype="string" output="false" hint="The route endpoint a request runs: its X-Endpoint header, else ?X-Endpoint= in the URL, else its HTTP method. HEAD runs GET (RFC 9110: HEAD is GET without the body), so a page answers a link checker or uptime monitor as it answers a browser; the engine sends GET's status and headers and drops the body.">
+        <cfargument name="method" type="string" required="true" hint="The request's HTTP method (cgi.request_method)." />
+        <cfargument name="headers" type="struct" required="true" hint="The request's headers (getHttpRequestData().headers)." />
+
+        <cfif structKeyExists(arguments.headers, "X-Endpoint")>
+            <cfreturn arguments.headers["X-Endpoint"] />
+        </cfif>
+        <cfif structKeyExists(url, "X-Endpoint")>
+            <cfreturn url["X-Endpoint"] />
+        </cfif>
+        <cfif arguments.method EQ "HEAD">
+            <cfreturn "GET" />
+        </cfif>
+        <cfreturn arguments.method />
     </cffunction>
 
 
