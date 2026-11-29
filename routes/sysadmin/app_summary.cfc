@@ -6,6 +6,9 @@
 
     <cffunction name="get">
         <cfset var summary = buildSummary() />
+        <cfset var build = summary.build />
+        <cfset var projectUrl = application.lib.build.commitUrl(build.project.repository, build.project.commit) />
+        <cfset var moopaUrl = application.lib.build.commitUrl("Blute/moopa", build.moopa.commit) />
 
         <cfmodule template="/moopa/tags/moopa_layout.cfm" title="App summary">
             <cfoutput>
@@ -14,12 +17,41 @@
                         <div>
                             <div class="eyebrow">#htmlEditFormat(summary.app_name)# runtime</div>
                             <h1>App summary</h1>
-                            <p class="page-lede">Everything Moopa loaded for this app when it started: packages, routes, table services, libraries, controls, navs and tags.</p>
+                            <p class="page-lede">The build this app is running, and everything Moopa loaded for it when it started: packages, routes, table services, libraries, controls, navs and tags.</p>
                         </div>
                         <div class="page-actions">
                             <a href="/sysadmin/app_summary/?X-Endpoint=load" class="btn btn-sm"><i class="fa-solid fa-code"></i> JSON</a>
                         </div>
                     </div>
+
+                    <section class="card">
+                        <div class="card-header"><h2 class="card-title">Build</h2></div>
+                        <div class="card-body kv-grid">
+                            <span class="kv-label">Project</span>
+                            <span class="kv-value">
+                                <cfif len(build.project.commit)>
+                                    <cfif len(projectUrl)><a class="mono" href="#encodeForHTMLAttribute(projectUrl)#">#encodeForHTML(left(build.project.commit, 7))#</a><cfelse><span class="mono">#encodeForHTML(left(build.project.commit, 7))#</span></cfif>
+                                    <cfif len(build.project.repository)><span class="muted small">#encodeForHTML(build.project.repository)#</span></cfif>
+                                <cfelseif build.local>
+                                    <span class="muted">A local run: the commit is the checkout's</span>
+                                <cfelse>
+                                    <span class="muted">Unknown: the hosting doesn't pass BUILD_COMMIT</span>
+                                </cfif>
+                            </span>
+                            <span class="kv-label">Moopa</span>
+                            <span class="kv-value">
+                                <cfif len(build.moopa.commit)>
+                                    <a class="mono" href="#encodeForHTMLAttribute(moopaUrl)#">#encodeForHTML(left(build.moopa.commit, 7))#</a>
+                                <cfelse>
+                                    <span class="muted">Unknown: no code/moopa-commit.txt (npm run moopa -- sync writes it)</span>
+                                </cfif>
+                            </span>
+                            <span class="kv-label">Engine</span>
+                            <span class="kv-value"><cfif len(build.engine)>RustCFML v#encodeForHTML(build.engine)#<cfelse><span class="muted">Unknown</span></cfif></span>
+                            <span class="kv-label">Started</span>
+                            <span class="kv-value mono">#encodeForHTML(build.started_at)#</span>
+                        </div>
+                    </section>
 
                     <div class="auto-grid" style="--auto-min: 13rem">
                         <div class="card stat">
@@ -161,6 +193,7 @@
             app_title = appSetting("app_titles", application.app_name ?: "", application.app_name ?: ""),
             app_home = appSetting("app_homes", application.app_name ?: "", "/"),
             app_base_url = appSetting("app_base_urls", application.app_name ?: "", application.base_url ?: ""),
+            build = application.lib.build.current(),
             packages = [],
             loaded = {},
             totals = {},
