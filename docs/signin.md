@@ -1,6 +1,6 @@
 # Sign-in
 
-Moopa signs people in without passwords. They enter their email; Moopa emails them a link; opening it on any device (a phone is fine) shows which device asked to sign in, with **Approve** and **Not me**. The page they asked from checks while it's on screen (not while its tab is hidden, so the database can rest), notices within a couple of seconds and offers **Continue**, which signs that browser in for 30 days. It checks every 2 seconds for the first minute, every 5 to five minutes, then every 15 until the request ends: an email with no account gets the same page (saying otherwise would tell anyone which emails have accounts), and a tab left open on one asks rarely. The request ends after 15 minutes, which stops the checks.
+Moopa signs people in without passwords. They enter their email; Moopa emails them a link; opening it on any device (a phone is fine) shows which device asked to sign in, with **Approve** and **Not me**. The page they asked from checks while it's on screen (not while its tab is hidden, so the database can rest), notices within a couple of seconds and offers **Continue**, which signs that browser in for 30 days (or the project's own [stay length](#how-long-a-stay-lasts)). It checks every 2 seconds for the first minute, every 5 to five minutes, then every 15 until the request ends: an email with no account gets the same page (saying otherwise would tell anyone which emails have accounts), and a tab left open on one asks rarely. The request ends after 15 minutes, which stops the checks.
 
 It lives in `lib/signin.cfc` (`application.lib.signin`) and the table `moo_signin_request`. Its pages render in `tags/moopa_bare.cfm`'s split layout: a "Welcome back" panel in the project's shell colours and logo beside the step, which on a phone becomes a header with the step on a sheet below it. The asking browser's pages are numbered (step 1 of 3: the email; 2: waiting; 3: continue).
 
@@ -12,7 +12,7 @@ Every sign-in form shows it's busy once sent (the pressed button says what's hap
 
 ## Continue with Google
 
-When `MOOPA_AUTH_URL` and `MOOPA_AUTH_KEY` are set, the sign-in page also offers **Continue with Google**. It signs in the profile whose email is the person's verified Google address, under the same rule as an emailed link: a profile in this app that can sign in. A configured `SYSADMIN_EMAIL` gets their hub profile made or enabled, exactly as when they approve a link. Someone signed in to Google whose address has no account is told so. Google has proved they own the address, so saying so tells nobody else anything. They're then offered another Google account or an emailed link.
+When `MOOPA_AUTH_URL` and `MOOPA_AUTH_KEY` are set, the sign-in page also offers **Continue with Google**. It signs in the profile whose email is the person's verified Google address, under the same rule as an emailed link: a profile in this app that can sign in. A configured `SYSADMIN_EMAIL` gets their hub profile made or enabled, and in an app [anyone may join](#letting-anyone-join) a new person's profile is made, exactly as when they approve a link. Someone signed in to Google whose address has no account is told so. Google has proved they own the address, so saying so tells nobody else anything. They're then offered another Google account or an emailed link.
 
 Google only sends people back to addresses registered on its client by hand, and has no API for that list. So every app shares one address: the Worker `config/init/cloudflare-google-signin-worker.js`, on its own hostname (`MOOPA_AUTH_URL`, e.g. `https://auth.example.com`).
 
@@ -20,7 +20,7 @@ Google only sends people back to addresses registered on its client by hand, and
 2. The Worker only serves addresses its `ALLOWED_RETURN_HOSTS` lists, plus `localhost`. It signs the person in with Google (authorisation code with PKCE).
 3. It sends them back to `/login/?google=<assertion>`. The assertion carries their verified email, for this app's origin and that state, signed with `MOOPA_AUTH_KEY` (HMAC-SHA256), for two minutes.
 
-The app checks the signature, origin, state and expiry before signing anyone in. It never trusts an email that came any other way. The sign-in is listed in Sign-in activity (`moo_signin_request.method = 'google'`) and stays signed in for 30 days, like an emailed link.
+The app checks the signature, origin, state and expiry before signing anyone in. It never trusts an email that came any other way. The sign-in is listed in Sign-in activity (`moo_signin_request.method = 'google'`) and stays signed in like an emailed link.
 
 The Worker's settings are at the top of its file. The Google client's authorised redirect URI is the Worker's `/google/callback`.
 
@@ -71,14 +71,41 @@ Everything else (the emailed link, the approve page, the waiting page's polling)
 - **Opening the link changes nothing.** Only the Approve button (a POST) approves, so mail scanners that open links can't sign anyone in.
 - **The asking browser is bound to its request** by a secret kept in its session; the emailed link carries a second secret. Only SHA-256 hashes of both are stored.
 - **One use, 15 minutes.** A request is approved or turned down once, signs in once, and is over after 15 minutes.
-- **Nothing says whether an email has an account.** An unknown address waits like any other; no email is sent. An email that fails to send is logged and looks the same.
+- **Nothing says whether an email has an account.** An unknown address waits like any other; no email is sent (unless the app [lets anyone join](#letting-anyone-join)). An email that fails to send is logged and looks the same.
 - **At most 5 requests per email address and 20 per IP address in 15 minutes.**
-- **Signing out ends the 30-day device too**, and gives the browser a new session. A request still running when the sign-out finishes (a page's background fetch) saves its copy of the session as it ends, still signed in. With the new session it saves to the old one, which no browser holds, so it can't sign the browser back in.
-- **A stay ends at its expiry, to the second.** Returning on a device after its 30 days signs nobody in: the device and its cookie are removed and the person signs in again. Signing in from the cookie and the once-a-minute check of an open session make the same test (`expiration > now()`, by the database's clock).
-- **A stay is not extended by default.** It lasts 30 days from the sign-in that made it; using the app does not renew it. A project whose people should stay signed in while they keep coming back sets `this.moopa_stay_signed_in_renews = true` in its `Application.cfc`: then each time the device signs the browser back in, its stay starts again, 30 days from then, once that sign-in has succeeded (a profile that can no longer sign in doesn't keep its device alive). Only a session starting from the device writes (once per sign-in, never per request), and the device keeps its id. Any value but `true` or `false` stops the app starting (`moopa.config.invalidStaySignedInRenews`).
+- **Signing out ends the stay-signed-in device too**, and gives the browser a new session. A request still running when the sign-out finishes (a page's background fetch) saves its copy of the session as it ends, still signed in. With the new session it saves to the old one, which no browser holds, so it can't sign the browser back in.
+- **A stay ends at its expiry, to the second.** Returning on a device after its stay has run out signs nobody in: the device and its cookie are removed and the person signs in again. Signing in from the cookie and the once-a-minute check of an open session make the same test (`expiration > now()`, by the database's clock).
+- **A stay is not extended by default.** It lasts its days (30, or [the project's](#how-long-a-stay-lasts)) from the sign-in that made it; using the app does not renew it. A project whose people should stay signed in while they keep coming back sets `this.moopa_stay_signed_in_renews = true` in its `Application.cfc`: then each time the device signs the browser back in, its stay starts again from then, for its full length, once that sign-in has succeeded (a profile that can no longer sign in doesn't keep its device alive). Only a session starting from the device writes (once per sign-in, never per request), and the device keeps its id. Any value but `true` or `false` stops the app starting (`moopa.config.invalidStaySignedInRenews`).
 - **A device cookie that names no device is cleared.** A device signed out elsewhere or pruned leaves its cookie behind on that browser; the next request there removes it.
 
 A request someone else started still needs the account owner to approve it: the approve page shows the device, roughly where it is (with `TRUSTED_PROXY=cloudflare` and Cloudflare's visitor location headers on) and when it asked, so a request that isn't theirs stands out.
+
+## How long a stay lasts
+
+A stay lasts 30 days. A project sets its own length with `this.moopa_stay_signed_in_days` in its `Application.cfc`: a whole number of days from 1 to 400 (browsers keep a cookie at most 400 days). Anything else stops the app starting (`moopa.config.invalidStaySignedInDays`). With `this.moopa_stay_signed_in_renews = true`, the stay starts again each time the device signs the browser back in, so someone who keeps coming back within that many days stays signed in.
+
+Both settings belong to the app. A project that serves several apps from one `Application.cfc` sets them for the app the request is for, so a shop can keep people signed in for 90 days, renewed, while its hub keeps 30 days, not renewed:
+
+```cfml
+<cfif this.moopa_app_name EQ "www">
+    <cfset this.moopa_stay_signed_in_days = 90 />
+    <cfset this.moopa_stay_signed_in_renews = true />
+</cfif>
+```
+
+A device keeps the expiry it was given: changing the setting applies to sign-ins (and renewals) from then on.
+
+## Letting anyone join
+
+By default only a profile that already exists can sign in (and the hub's configured sysadmins, whose profile is made on their first approval). An app anyone may join, such as a shop, sets `this.moopa_signin_creates_profiles = true` in its `Application.cfc`. Any other value but `false` stops the app starting (`moopa.config.invalidSigninCreatesProfiles`). Then signing in and signing up are one step:
+
+- **An email with no profile in this app gets the link too.** The asking page looks the same as for anyone else.
+- **Approving the link makes the profile** in this app (or approves into the one another link or Google made meanwhile), able to sign in, named by its email until the person gives a name. Holding the link shows they own the mailbox; opening it makes nothing. A request never approved makes nothing, so typing someone else's address leaves no profile behind.
+- **Continue with Google makes the profile** for an address with none that Google answers for now: a Gmail address, or one in the Google Workspace domain the sign-in names. Google marks other addresses verified once, which may have been long ago by someone who no longer has them, so those join with an emailed link (Google's own advice: trust its email for a new account only then). The profile is named by the Google account.
+- **A profile switched off stays off.** An email whose profile in this app can't sign in gets no link and isn't made a new one.
+- **Only this app.** A profile made in the shop can't sign in to the hub, which keeps its own profiles. Someone with both has a profile in each, with the same email.
+
+The limits are the same as for any sign-in: at most 5 requests per email address and 20 per IP address in 15 minutes.
 
 ## The stay-signed-in device
 
@@ -107,7 +134,7 @@ System → Profiles → a profile that can sign in → **Invite** gives a messag
 
 **Sign-in activity** in the profile menu (`/account/signins`, `routes/account/signins.cfc`) shows the signed-in person:
 
-- **Their signed-in devices:** each 30-day stay, with the device and place it signed in from (`moo_profile_extended_session.user_agent` and `place`). Each can be signed out, or all but this one at once. A device signed out here loses its stay, and its open session ends within a minute: `application.cfc` checks, at most once a minute, that the session's device still exists.
+- **Their signed-in devices:** each stay, with the device and place it signed in from (`moo_profile_extended_session.user_agent` and `place`). Each can be signed out, or all but this one at once. A device signed out here loses its stay, and its open session ends within a minute: `application.cfc` checks, at most once a minute, that the session's device still exists.
 - **Their sign-ins of the last 90 days:** when, the device and place it was asked from, the result (signed in, approved but not continued, turned down, expired or waiting), and the device that approved it, or "Google account" for Continue with Google.
 
 A sysadmin can see anyone's with `?profile=<id>`, which System › Profiles links to from each profile. Anyone else asking for another profile sees their own. Sign-in requests older than 90 days, and expired device stays, are deleted when a new request is made, so no scheduler is needed.

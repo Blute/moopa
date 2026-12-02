@@ -3,7 +3,8 @@
 
     <!---
         The asking browser enters an email and waits on /login/. If someone can sign in with that email, a
-        link is emailed to them. Opening it (on a phone, say) shows which device is asking, with Approve and
+        link is emailed to them. In an app anyone may join (this.moopa_signin_creates_profiles), an email with no
+        profile here gets a link too, and approving it makes the profile. Opening it (on a phone, say) shows which device is asking, with Approve and
         Not me; only the button approves, never the opening, as mail scanners open links. The waiting page
         notices within a couple of seconds and offers Continue, which signs that browser in.
 
@@ -154,7 +155,8 @@
         <cfset var profileId = profileFor(address) />
         <!--- A configured hub sysadmin without a usable profile gets the link too; their profile is
               made or enabled only when the link is approved, which proves they own the mailbox --->
-        <cfset var canSignIn = len(profileId) OR isConfiguredSysadmin(address) />
+        <!--- So does an email with no profile in an app anyone may join: approving the link makes one --->
+        <cfset var canSignIn = len(profileId) OR isConfiguredSysadmin(address) OR mayJoin(address) />
         <cfset var approveToken = application.lib.core.generateSecureToken(32) />
         <!--- Asking again for the same email ("Send a new link") keeps this browser's secret, so it can be signed
               in by approving any of its live requests: each keeps its own expiry, and none cancels another --->
@@ -280,8 +282,8 @@
         </cfquery>
 
         <cfset structDelete(session, "signin") />
-        <!--- Stay signed in on this device for 30 days (moo_profile.login): with no password, signing in
-              again is a trip to the inbox --->
+        <!--- Stay signed in on this device (moo_profile.login; signin_device.stayDays(), 30 days unless the project
+              sets this.moopa_stay_signed_in_days): with no password, signing in again is a trip to the inbox --->
         <cfset application.lib.db.getService("moo_profile").login(
             profile_id = profileId,
             stay_logged_in = true,
@@ -298,24 +300,32 @@
         <cfargument name="token" type="string" required="true" />
         <cfargument name="approve" type="boolean" required="true" />
 
-        <!--- A configured sysadmin's first approval: holding the emailed link shows they own the mailbox, so
-              give them a hub profile (or enable theirs) first. The approving statement below then sets the
-              status and the profile together: if making the profile fails, the request is still pending and
-              Approve can be tried again, never approved without a profile. --->
+        <!--- A first approval with no profile yet: a configured sysadmin's, or anyone's in an app anyone may join.
+              Holding the emailed link shows they own the mailbox, so make their profile (or enable a sysadmin's)
+              first. The approving statement below then sets the status and the profile together: if making the
+              profile fails, the request is still pending and Approve can be tried again, never approved without
+              a profile. --->
         <cfset var bootstrapProfileId = "" />
         <cfif arguments.approve>
             <cfquery name="local.qWaiting" returntype="array">
-                SELECT email
+                SELECT email, app_name
                 FROM moo_signin_request
                 WHERE approve_token_hash = <cfqueryparam cfsqltype="varchar" value="#tokenHash(arguments.token)#" />
                   AND status = 'pending'
                   AND expires_at > now()
                   AND profile_id IS NULL
-                  AND app_name = 'hub'
-                  AND email IN (<cfqueryparam cfsqltype="varchar" value="#sysadminList()#" list="true" />)
             </cfquery>
             <cfif arrayLen(local.qWaiting)>
-                <cfset bootstrapProfileId = sysadminProfile(local.qWaiting[1].email) />
+                <cfif local.qWaiting[1].app_name EQ "hub" AND listFindNoCase(sysadminEmails(), local.qWaiting[1].email)>
+                    <cfset bootstrapProfileId = sysadminProfile(local.qWaiting[1].email) />
+                <cfelseif local.qWaiting[1].app_name EQ appName() AND (application.moopa_signin_creates_profiles ?: false)>
+                    <!--- Made now, or since this link was sent (another link, or Google): approve into that one. A
+                          profile switched off meanwhile can't be approved into: the link is over. --->
+                    <cfset bootstrapProfileId = joinProfile(local.qWaiting[1].email) />
+                    <cfif NOT len(bootstrapProfileId)>
+                        <cfreturn linkOverPage("This email can't sign in here. Ask us if you think it should.") />
+                    </cfif>
+                </cfif>
             </cfif>
         </cfif>
 
@@ -330,7 +340,9 @@
               AND status = 'pending'
               AND expires_at > now()
               AND (profile_id IS NOT NULL
-                   OR (app_name = 'hub' AND email IN (<cfqueryparam cfsqltype="varchar" value="#sysadminList()#" list="true" />)))
+                   OR (app_name = 'hub' AND email IN (<cfqueryparam cfsqltype="varchar" value="#sysadminList()#" list="true" />))
+                   <!--- An app anyone may join: a request with no profile yet, whose approval makes one --->
+                   <cfif application.moopa_signin_creates_profiles ?: false>OR app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" /></cfif>)
               <!--- Approving needs a profile, now or from just above; turning down doesn't --->
               <cfif arguments.approve>AND COALESCE(profile_id, NULLIF(<cfqueryparam cfsqltype="varchar" value="#bootstrapProfileId#" />, '')::uuid) IS NOT NULL</cfif>
             RETURNING id::text AS id, browser_token_hash, request_user_agent, request_place
@@ -514,7 +526,9 @@
             FROM moo_signin_request
             WHERE approve_token_hash = <cfqueryparam cfsqltype="varchar" value="#tokenHash(arguments.token)#" />
               AND (profile_id IS NOT NULL
-                   OR (app_name = 'hub' AND email IN (<cfqueryparam cfsqltype="varchar" value="#sysadminList()#" list="true" />)))
+                   OR (app_name = 'hub' AND email IN (<cfqueryparam cfsqltype="varchar" value="#sysadminList()#" list="true" />))
+                   <!--- An app anyone may join: a request with no profile yet, whose approval makes one --->
+                   <cfif application.moopa_signin_creates_profiles ?: false>OR app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" /></cfif>)
         </cfquery>
 
         <cfif NOT arrayLen(local.qRequest)>
@@ -720,10 +734,13 @@
 
         <cfset var address = claims.email />
         <cfset var profileId = profileFor(address) />
-        <!--- A configured hub sysadmin's profile is made or enabled, as when they approve a link: Google has
-              verified the address --->
+        <!--- A configured hub sysadmin's profile is made or enabled, and in an app anyone may join a new person's is
+              made, as when they approve a link: Google has verified the address (for a new profile, only an address
+              Google still answers for: googleOwnsAddress) --->
         <cfif NOT len(profileId) AND isConfiguredSysadmin(address)>
             <cfset profileId = sysadminProfile(address) />
+        <cfelseif NOT len(profileId) AND (application.moopa_signin_creates_profiles ?: false) AND googleOwnsAddress(claims)>
+            <cfset profileId = joinProfile(address) />
         </cfif>
         <cfif NOT len(profileId)>
             <cfreturn googleNoAccountPage(address) />
@@ -811,7 +828,7 @@
             <cflog file="signin" type="warning" text="Google sign-in: assertion not for this browser, app or time (aud #claims.aud ?: ''#)." />
             <cfreturn {} />
         </cfif>
-        <cfreturn { email = lCase(claims.email), name = trim(claims.name ?: "") } />
+        <cfreturn { email = lCase(claims.email), name = trim(claims.name ?: ""), hd = lCase(trim(claims.hd ?: "")) } />
     </cffunction>
 
 
@@ -839,6 +856,11 @@
                 <div class="auth-links">#restartForm("Sign in with your email instead")#</div>
             </div>
         </cfoutput></cfsavecontent>
+        <!--- An app anyone may join reaches here only for an address Google doesn't answer for now (googleOwnsAddress):
+              an emailed link proves it --->
+        <cfif mayJoin(arguments.email)>
+            <cfreturn page("Use an emailed link", head(0, "Join with an emailed link", "Google can't confirm #encodeForHTML(arguments.email)# is yours today, so we'll email you a link instead.", "fa-envelope") & body) />
+        </cfif>
         <cfreturn page("Can't sign in", head(0, "No account for " & encodeForHTML(arguments.email), "#encodeForHTML(arguments.email)# can't sign in to #encodeForHTML(projectTitle())#. If it should, ask an administrator to add it.", "fa-user-xmark", "is-danger") & body) />
     </cffunction>
 
@@ -997,6 +1019,63 @@
             returnFormat = "cfml"
         ) />
         <cfreturn profile.id />
+    </cffunction>
+
+
+    <cffunction name="mayJoin" access="private" returntype="boolean" output="false"
+        hint="Whether this email may make a profile by signing in: this app lets anyone join (this.moopa_signin_creates_profiles) and has no profile with this email, not even one that can't sign in (a profile switched off stays off). Reads only.">
+        <cfargument name="email" type="string" required="true" />
+
+        <cfif NOT (application.moopa_signin_creates_profiles ?: false)>
+            <cfreturn false />
+        </cfif>
+        <cfquery name="local.qAny" returntype="array">
+            SELECT 1 AS found
+            FROM moo_profile
+            WHERE app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" />
+              AND lower(email) = <cfqueryparam cfsqltype="varchar" value="#lCase(arguments.email)#" />
+            LIMIT 1
+        </cfquery>
+        <cfreturn NOT arrayLen(local.qAny) />
+    </cffunction>
+
+
+    <cffunction name="googleOwnsAddress" access="private" returntype="boolean" output="false"
+        hint="Whether Google answers for this address now, so its word can make a new profile: a Gmail address, or one in the Google Workspace domain the sign-in names (hd). Google marks any other address verified once, which may have been long ago, by someone who no longer has it; such a person joins with an emailed link instead.">
+        <cfargument name="claims" type="struct" required="true" />
+        <cfset var domain = listLast(arguments.claims.email, "@") />
+        <cfreturn listFind("gmail.com,googlemail.com", domain) OR (len(arguments.claims.hd ?: "") AND arguments.claims.hd EQ domain) />
+    </cffunction>
+
+
+    <cffunction name="joinProfile" access="private" returntype="string" output="false"
+        hint="For someone joining by signing in (mayJoin), called only once they've approved an emailed link or Google has verified the address: this app's profile for the email, made able to sign in when there is none. Looked up and made in one step, under a lock on the app and email, so two approvals at once make one profile. Returns its id, or empty when the email's profile here is switched off (it stays off). Named by the email until they give a name (Continue with Google gives its account's).">
+        <cfargument name="email" type="string" required="true" />
+
+        <cfset var address = lCase(arguments.email) />
+        <cfset var profileId = "" />
+        <cftransaction>
+            <cfquery>SELECT pg_advisory_xact_lock(hashtext(<cfqueryparam cfsqltype="varchar" value="moo_profile join #appName()# #address#" />))</cfquery>
+            <cfquery name="local.qProfile" returntype="array">
+                SELECT id::text AS id, can_login IS TRUE AS can_sign_in
+                FROM moo_profile
+                WHERE app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" />
+                  AND lower(email) = <cfqueryparam cfsqltype="varchar" value="#address#" />
+                ORDER BY can_sign_in DESC
+                LIMIT 1
+            </cfquery>
+            <cfif arrayLen(local.qProfile)>
+                <cfset profileId = local.qProfile[1].can_sign_in ? local.qProfile[1].id : "" />
+            <cfelse>
+                <cfset var profile = application.lib.db.save(
+                    table_name = "moo_profile",
+                    data = { app_name = appName(), full_name = address, email = address, can_login = true },
+                    returnFormat = "cfml"
+                ) />
+                <cfset profileId = profile.id />
+            </cfif>
+        </cftransaction>
+        <cfreturn profileId />
     </cffunction>
 
 

@@ -71,6 +71,10 @@
         <cfset application.moopa_validated_without_login = _validatedWithoutLogin() />
         <!--- Whether a stay-signed-in device's stay starts again each time it signs the browser back in; refuses to start on a non-boolean (docs/signin.md) --->
         <cfset application.moopa_stay_signed_in_renews = _staySignedInRenews() />
+        <!--- How many days a stay-signed-in device lasts; refuses to start on anything but a whole number from 1 to 400 (docs/signin.md) --->
+        <cfset application.moopa_stay_signed_in_days = _staySignedInDays() />
+        <!--- Whether approving a sign-in for an email with no profile in this app makes one; refuses to start on a non-boolean (docs/signin.md) --->
+        <cfset application.moopa_signin_creates_profiles = _signinCreatesProfiles() />
         <!--- Where Moopa's static files are served, and under which names; refuses to start on a bad path (docs/design.md) --->
         <cfset application.moopa_static = createObject("component", "/moopa/internal/static/static_files").init(
             root = expandPath("/moopa/static"),
@@ -549,12 +553,34 @@
     </cffunction>
 
 
-    <cffunction name="_staySignedInRenews" access="private" returntype="boolean" output="false" hint="Whether a stay-signed-in device's 30 days start again each time it signs the browser back in (application.lib.signin_device.renew, after the sign-in succeeds), from this.moopa_stay_signed_in_renews. No setting is false: a stay lasts 30 days from the sign-in that made it. Throws moopa.config.invalidStaySignedInRenews when the setting isn't true or false; onApplicationStart calls it so a bad setting stops the app starting.">
+    <cffunction name="_staySignedInRenews" access="private" returntype="boolean" output="false" hint="Whether a stay-signed-in device's days (this.moopa_stay_signed_in_days) start again each time it signs the browser back in (application.lib.signin_device.renew, after the sign-in succeeds), from this.moopa_stay_signed_in_renews. No setting is false: a stay lasts its days from the sign-in that made it. Throws moopa.config.invalidStaySignedInRenews when the setting isn't true or false; onApplicationStart calls it so a bad setting stops the app starting.">
         <cfset var setting = this.moopa_stay_signed_in_renews ?: false />
 
         <cfif NOT isSimpleValue(setting) OR NOT listFindNoCase("true,false", setting)>
             <cfthrow type="moopa.config.invalidStaySignedInRenews"
                 message="this.moopa_stay_signed_in_renews must be true or false." />
+        </cfif>
+        <cfreturn setting EQ true />
+    </cffunction>
+
+
+    <cffunction name="_staySignedInDays" access="private" returntype="numeric" output="false" hint="How many days a stay-signed-in device lasts (application.lib.signin_device), from this.moopa_stay_signed_in_days: a whole number from 1 to 400 (browsers cap a cookie's life at 400 days). No setting is 30. Throws moopa.config.invalidStaySignedInDays otherwise; onApplicationStart calls it so a bad setting stops the app starting.">
+        <cfset var setting = this.moopa_stay_signed_in_days ?: 30 />
+
+        <cfif NOT isSimpleValue(setting) OR NOT reFind("^[0-9]{1,3}$", trim(setting)) OR val(setting) LT 1 OR val(setting) GT 400>
+            <cfthrow type="moopa.config.invalidStaySignedInDays"
+                message="this.moopa_stay_signed_in_days must be a whole number of days from 1 to 400." />
+        </cfif>
+        <cfreturn val(setting) />
+    </cffunction>
+
+
+    <cffunction name="_signinCreatesProfiles" access="private" returntype="boolean" output="false" hint="Whether approving a sign-in (an emailed link, or Continue with Google) for an email with no profile in this app makes that profile, from this.moopa_signin_creates_profiles: for an app anyone may join, such as a shop. No setting is false: only a profile that already exists can sign in (and the hub's configured sysadmins). Throws moopa.config.invalidSigninCreatesProfiles when the setting isn't true or false; onApplicationStart calls it so a bad setting stops the app starting.">
+        <cfset var setting = this.moopa_signin_creates_profiles ?: false />
+
+        <cfif NOT isSimpleValue(setting) OR NOT listFindNoCase("true,false", setting)>
+            <cfthrow type="moopa.config.invalidSigninCreatesProfiles"
+                message="this.moopa_signin_creates_profiles must be true or false." />
         </cfif>
         <cfreturn setting EQ true />
     </cffunction>
