@@ -739,7 +739,7 @@
               Google still answers for: googleOwnsAddress) --->
         <cfif NOT len(profileId) AND isConfiguredSysadmin(address)>
             <cfset profileId = sysadminProfile(address) />
-        <cfelseif NOT len(profileId) AND mayJoin(address) AND googleOwnsAddress(claims)>
+        <cfelseif NOT len(profileId) AND (application.moopa_signin_creates_profiles ?: false) AND googleOwnsAddress(claims)>
             <cfset profileId = joinProfile(address) />
         </cfif>
         <cfif NOT len(profileId)>
@@ -1057,15 +1057,15 @@
         <cftransaction>
             <cfquery>SELECT pg_advisory_xact_lock(hashtext(<cfqueryparam cfsqltype="varchar" value="moo_profile join #appName()# #address#" />))</cfquery>
             <cfquery name="local.qProfile" returntype="array">
-                SELECT id::text AS id, can_login
+                SELECT id::text AS id, can_login IS TRUE AS can_sign_in
                 FROM moo_profile
                 WHERE app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" />
                   AND lower(email) = <cfqueryparam cfsqltype="varchar" value="#address#" />
-                ORDER BY can_login DESC
+                ORDER BY can_sign_in DESC
                 LIMIT 1
             </cfquery>
             <cfif arrayLen(local.qProfile)>
-                <cfset profileId = local.qProfile[1].can_login ? local.qProfile[1].id : "" />
+                <cfset profileId = local.qProfile[1].can_sign_in ? local.qProfile[1].id : "" />
             <cfelse>
                 <cfset var profile = application.lib.db.save(
                     table_name = "moo_profile",
