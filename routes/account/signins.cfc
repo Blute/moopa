@@ -34,7 +34,7 @@
                 </div>
 
                 <section class="card">
-                    <div class="card-header"><h2 class="card-title">Signed-in devices</h2><span class="card-sub">Each stays signed in for #application.lib.signin_device.stayDays()# days, until it signs out or is signed out here.</span></div>
+                    <div class="card-header"><h2 class="card-title">Signed-in devices</h2><span class="card-sub">A new sign-in here stays signed in for #application.lib.signin_device.stayDays()# days, until it signs out or is signed out here.</span></div>
                     <cfif arrayLen(devices)>
                         <div class="table-wrap">
                             <table class="table">

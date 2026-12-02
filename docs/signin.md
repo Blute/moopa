@@ -71,7 +71,7 @@ Everything else (the emailed link, the approve page, the waiting page's polling)
 - **Opening the link changes nothing.** Only the Approve button (a POST) approves, so mail scanners that open links can't sign anyone in.
 - **The asking browser is bound to its request** by a secret kept in its session; the emailed link carries a second secret. Only SHA-256 hashes of both are stored.
 - **One use, 15 minutes.** A request is approved or turned down once, signs in once, and is over after 15 minutes.
-- **Nothing says whether an email has an account.** An unknown address waits like any other; no email is sent. An email that fails to send is logged and looks the same.
+- **Nothing says whether an email has an account.** An unknown address waits like any other; no email is sent (unless the app [lets anyone join](#letting-anyone-join)). An email that fails to send is logged and looks the same.
 - **At most 5 requests per email address and 20 per IP address in 15 minutes.**
 - **Signing out ends the stay-signed-in device too**, and gives the browser a new session. A request still running when the sign-out finishes (a page's background fetch) saves its copy of the session as it ends, still signed in. With the new session it saves to the old one, which no browser holds, so it can't sign the browser back in.
 - **A stay ends at its expiry, to the second.** Returning on a device after its stay has run out signs nobody in: the device and its cookie are removed and the person signs in again. Signing in from the cookie and the once-a-minute check of an open session make the same test (`expiration > now()`, by the database's clock).
@@ -100,8 +100,8 @@ A device keeps the expiry it was given: changing the setting applies to sign-ins
 By default only a profile that already exists can sign in (and the hub's configured sysadmins, whose profile is made on their first approval). An app anyone may join, such as a shop, sets `this.moopa_signin_creates_profiles = true` in its `Application.cfc`. Any other value but `false` stops the app starting (`moopa.config.invalidSigninCreatesProfiles`). Then signing in and signing up are one step:
 
 - **An email with no profile in this app gets the link too.** The asking page looks the same as for anyone else.
-- **Approving the link makes the profile** in this app, able to sign in, named by its email until the person gives a name. Holding the link shows they own the mailbox; opening it makes nothing. A request never approved makes nothing, so typing someone else's address leaves no profile behind.
-- **Continue with Google makes the profile** for a verified Google address with none, named by the Google account.
+- **Approving the link makes the profile** in this app (or approves into the one another link or Google made meanwhile), able to sign in, named by its email until the person gives a name. Holding the link shows they own the mailbox; opening it makes nothing. A request never approved makes nothing, so typing someone else's address leaves no profile behind.
+- **Continue with Google makes the profile** for an address with none that Google answers for now: a Gmail address, or one in the Google Workspace domain the sign-in names. Google marks other addresses verified once, which may have been long ago by someone who no longer has them, so those join with an emailed link (Google's own advice: trust its email for a new account only then). The profile is named by the Google account.
 - **A profile switched off stays off.** An email whose profile in this app can't sign in gets no link and isn't made a new one.
 - **Only this app.** A profile made in the shop can't sign in to the hub, which keeps its own profiles. Someone with both has a profile in each, with the same email.
 

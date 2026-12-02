@@ -318,8 +318,16 @@
             <cfif arrayLen(local.qWaiting)>
                 <cfif local.qWaiting[1].app_name EQ "hub" AND listFindNoCase(sysadminEmails(), local.qWaiting[1].email)>
                     <cfset bootstrapProfileId = sysadminProfile(local.qWaiting[1].email) />
-                <cfelseif local.qWaiting[1].app_name EQ appName() AND mayJoin(local.qWaiting[1].email)>
-                    <cfset bootstrapProfileId = joinProfile(local.qWaiting[1].email) />
+                <cfelseif local.qWaiting[1].app_name EQ appName() AND (application.moopa_signin_creates_profiles ?: false)>
+                    <!--- Made since this link was sent (another link, or Google): approve into that one. A profile
+                          switched off meanwhile can't be approved into: the link is over. --->
+                    <cfset bootstrapProfileId = profileFor(local.qWaiting[1].email) />
+                    <cfif NOT len(bootstrapProfileId) AND mayJoin(local.qWaiting[1].email)>
+                        <cfset bootstrapProfileId = joinProfile(local.qWaiting[1].email) />
+                    </cfif>
+                    <cfif NOT len(bootstrapProfileId)>
+                        <cfreturn linkOverPage("This email can't sign in here. Ask us if you think it should.") />
+                    </cfif>
                 </cfif>
             </cfif>
         </cfif>
@@ -730,10 +738,11 @@
         <cfset var address = claims.email />
         <cfset var profileId = profileFor(address) />
         <!--- A configured hub sysadmin's profile is made or enabled, and in an app anyone may join a new person's is
-              made, as when they approve a link: Google has verified the address --->
+              made, as when they approve a link: Google has verified the address (for a new profile, only an address
+              Google still answers for: googleOwnsAddress) --->
         <cfif NOT len(profileId) AND isConfiguredSysadmin(address)>
             <cfset profileId = sysadminProfile(address) />
-        <cfelseif NOT len(profileId) AND mayJoin(address)>
+        <cfelseif NOT len(profileId) AND mayJoin(address) AND googleOwnsAddress(claims)>
             <cfset profileId = joinProfile(address) />
         </cfif>
         <cfif NOT len(profileId)>
@@ -822,7 +831,7 @@
             <cflog file="signin" type="warning" text="Google sign-in: assertion not for this browser, app or time (aud #claims.aud ?: ''#)." />
             <cfreturn {} />
         </cfif>
-        <cfreturn { email = lCase(claims.email), name = trim(claims.name ?: "") } />
+        <cfreturn { email = lCase(claims.email), name = trim(claims.name ?: ""), hd = lCase(trim(claims.hd ?: "")) } />
     </cffunction>
 
 
@@ -850,6 +859,11 @@
                 <div class="auth-links">#restartForm("Sign in with your email instead")#</div>
             </div>
         </cfoutput></cfsavecontent>
+        <!--- An app anyone may join reaches here only for an address Google doesn't answer for now (googleOwnsAddress):
+              an emailed link proves it --->
+        <cfif mayJoin(arguments.email)>
+            <cfreturn page("Use an emailed link", head(0, "Join with an emailed link", "Google can't confirm #encodeForHTML(arguments.email)# is yours today, so we'll email you a link instead.", "fa-envelope") & body) />
+        </cfif>
         <cfreturn page("Can't sign in", head(0, "No account for " & encodeForHTML(arguments.email), "#encodeForHTML(arguments.email)# can't sign in to #encodeForHTML(projectTitle())#. If it should, ask an administrator to add it.", "fa-user-xmark", "is-danger") & body) />
     </cffunction>
 
@@ -1026,6 +1040,14 @@
             LIMIT 1
         </cfquery>
         <cfreturn NOT arrayLen(local.qAny) />
+    </cffunction>
+
+
+    <cffunction name="googleOwnsAddress" access="private" returntype="boolean" output="false"
+        hint="Whether Google answers for this address now, so its word can make a new profile: a Gmail address, or one in the Google Workspace domain the sign-in names (hd). Google marks any other address verified once, which may have been long ago, by someone who no longer has it; such a person joins with an emailed link instead.">
+        <cfargument name="claims" type="struct" required="true" />
+        <cfset var domain = listLast(arguments.claims.email, "@") />
+        <cfreturn listFind("gmail.com,googlemail.com", domain) OR (len(arguments.claims.hd ?: "") AND arguments.claims.hd EQ domain) />
     </cffunction>
 
 
