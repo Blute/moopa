@@ -147,7 +147,7 @@
     <cffunction name="login">
         <cfargument name="profile_id" required="true" />
         <cfargument name="auto_login" default=false />
-        <cfargument name="stay_logged_in" default=true /> <!--- If true, the user will be logged in for 30 days. Default is true. --->
+        <cfargument name="stay_logged_in" default=true /> <!--- If true, the user stays signed in on this device (application.lib.signin_device.stayDays(), 30 unless the project sets this.moopa_stay_signed_in_days). Default is true. --->
         <cfargument name="user_directory" default="" />
         <cfargument name="authentication_service_user" default="" />
         <cfargument name="is_sysadmin" type="boolean" default=false />

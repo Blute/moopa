@@ -5,7 +5,8 @@
         Signing in with "stay signed in" gives the browser a device: a row holding a random id, the profile
         and an expiry, and a cookie holding that id. While the row is live (expiration > now(), by the
         database's clock) the cookie signs the browser back in whenever its session has gone, and an open
-        session that came from the device is ended once the row is gone. A stay lasts STAY_DAYS from the
+        session that came from the device is ended once the row is gone. A stay lasts stayDays() (the project's
+        this.moopa_stay_signed_in_days, else 30) from the
         sign-in that made it and is never extended, unless the project renews stays
         (this.moopa_stay_signed_in_renews, docs/signin.md): then each time the cookie signs the browser back in,
         the stay starts again from then (renew(), which application.cfc calls once that sign-in has succeeded).
@@ -14,7 +15,6 @@
         application.cfc's. This library owns the row and the cookie only.
     --->
 
-    <cfset variables.STAY_DAYS = 30 />
     <cfset variables.COOKIE_NAME = "deviceid" />
 
 
@@ -33,7 +33,7 @@
         <cfargument name="place" type="string" default="" hint="Roughly where the device is (e.g. 'Brisbane, QLD, AU'), for Sign-in activity." />
 
         <cfset var deviceId = createUUID() />
-        <cfset var expires = dateAdd("d", variables.STAY_DAYS, now()) />
+        <cfset var expires = dateAdd("d", stayDays(), now()) />
 
         <cfset application.lib.db.save(
             table_name = "moo_profile_extended_session",
@@ -196,10 +196,10 @@
     <!--- ===================================================================================== --->
 
     <cffunction name="renew" access="public" returntype="void" output="false"
-        hint="Start a device's stay again: STAY_DAYS from now, for its row and this browser's cookie, while the row is still live (a device signed out or run out meanwhile stays gone, and gets no cookie). application.cfc calls it with this.moopa_stay_signed_in_renews, once the device has signed the browser back in, so it writes once per sign-in, never per request, and never for a profile the sign-in refused. The device id is kept: other requests from this browser at the same moment still carry it.">
+        hint="Start a device's stay again: stayDays() from now, for its row and this browser's cookie, while the row is still live (a device signed out or run out meanwhile stays gone, and gets no cookie). application.cfc calls it with this.moopa_stay_signed_in_renews, once the device has signed the browser back in, so it writes once per sign-in, never per request, and never for a profile the sign-in refused. The device id is kept: other requests from this browser at the same moment still carry it.">
         <cfargument name="device_id" type="string" required="true" />
 
-        <cfset var expires = dateAdd("d", variables.STAY_DAYS, now()) />
+        <cfset var expires = dateAdd("d", stayDays(), now()) />
         <cfquery name="local.qRenewed" returntype="array">
             UPDATE moo_profile_extended_session
             SET expiration = <cfqueryparam cfsqltype="timestamp" value="#expires#" />
@@ -210,6 +210,12 @@
         <cfif arrayLen(local.qRenewed)>
             <cfset writeCookie(arguments.device_id, expires) />
         </cfif>
+    </cffunction>
+
+
+    <cffunction name="stayDays" access="public" returntype="numeric" output="false"
+        hint="How many days a stay lasts: this.moopa_stay_signed_in_days, which application.cfc checks at start, else 30.">
+        <cfreturn application.moopa_stay_signed_in_days ?: 30 />
     </cffunction>
 
 
