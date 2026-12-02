@@ -319,12 +319,9 @@
                 <cfif local.qWaiting[1].app_name EQ "hub" AND listFindNoCase(sysadminEmails(), local.qWaiting[1].email)>
                     <cfset bootstrapProfileId = sysadminProfile(local.qWaiting[1].email) />
                 <cfelseif local.qWaiting[1].app_name EQ appName() AND (application.moopa_signin_creates_profiles ?: false)>
-                    <!--- Made since this link was sent (another link, or Google): approve into that one. A profile
-                          switched off meanwhile can't be approved into: the link is over. --->
-                    <cfset bootstrapProfileId = profileFor(local.qWaiting[1].email) />
-                    <cfif NOT len(bootstrapProfileId) AND mayJoin(local.qWaiting[1].email)>
-                        <cfset bootstrapProfileId = joinProfile(local.qWaiting[1].email) />
-                    </cfif>
+                    <!--- Made now, or since this link was sent (another link, or Google): approve into that one. A
+                          profile switched off meanwhile can't be approved into: the link is over. --->
+                    <cfset bootstrapProfileId = joinProfile(local.qWaiting[1].email) />
                     <cfif NOT len(bootstrapProfileId)>
                         <cfreturn linkOverPage("This email can't sign in here. Ask us if you think it should.") />
                     </cfif>
@@ -1052,15 +1049,33 @@
 
 
     <cffunction name="joinProfile" access="private" returntype="string" output="false"
-        hint="Make a profile in this app, able to sign in, for someone joining by signing in (mayJoin). Called only once they've approved an emailed link or Google has verified the address. Named by the email until they give a name (Continue with Google gives its account's).">
+        hint="For someone joining by signing in (mayJoin), called only once they've approved an emailed link or Google has verified the address: this app's profile for the email, made able to sign in when there is none. Looked up and made in one step, under a lock on the app and email, so two approvals at once make one profile. Returns its id, or empty when the email's profile here is switched off (it stays off). Named by the email until they give a name (Continue with Google gives its account's).">
         <cfargument name="email" type="string" required="true" />
 
-        <cfset var profile = application.lib.db.save(
-            table_name = "moo_profile",
-            data = { app_name = appName(), full_name = lCase(arguments.email), email = lCase(arguments.email), can_login = true },
-            returnFormat = "cfml"
-        ) />
-        <cfreturn profile.id />
+        <cfset var address = lCase(arguments.email) />
+        <cfset var profileId = "" />
+        <cftransaction>
+            <cfquery>SELECT pg_advisory_xact_lock(hashtext(<cfqueryparam cfsqltype="varchar" value="moo_profile join #appName()# #address#" />))</cfquery>
+            <cfquery name="local.qProfile" returntype="array">
+                SELECT id::text AS id, can_login
+                FROM moo_profile
+                WHERE app_name = <cfqueryparam cfsqltype="varchar" value="#appName()#" />
+                  AND lower(email) = <cfqueryparam cfsqltype="varchar" value="#address#" />
+                ORDER BY can_login DESC
+                LIMIT 1
+            </cfquery>
+            <cfif arrayLen(local.qProfile)>
+                <cfset profileId = local.qProfile[1].can_login ? local.qProfile[1].id : "" />
+            <cfelse>
+                <cfset var profile = application.lib.db.save(
+                    table_name = "moo_profile",
+                    data = { app_name = appName(), full_name = address, email = address, can_login = true },
+                    returnFormat = "cfml"
+                ) />
+                <cfset profileId = profile.id />
+            </cfif>
+        </cftransaction>
+        <cfreturn profileId />
     </cffunction>
 
 
