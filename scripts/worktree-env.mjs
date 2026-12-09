@@ -15,17 +15,19 @@ if (args.has("--help") || args.has("-h")) {
 
 Creates a local .env in the current directory for running a worktree beside
 another checkout:
-  1. Copies the main checkout's dev .env if present, otherwise .env.example.
-  2. Sets a unique COMPOSE_PROJECT_NAME and free MOOPA_HTTPS_PORT / MOOPA_HTTP_PORT.
+  1. Copies the main checkout's dev .env if present (or preserves the current
+     checkout's .env when --force is used in the main checkout), otherwise .env.example.
+  2. Sets a unique COMPOSE_PROJECT_NAME and free MOOPA_HTTPS_PORT / MOOPA_HTTP_PORT,
+     avoiding ports currently in use or reserved by other worktrees of this repo.
 
 Options:
-  --force   Overwrite an existing .env in the current directory
+  --force     Overwrite an existing .env in the current directory
   -h, --help  Show this help`);
   process.exit(0);
 }
 
 const force = args.has("--force");
-const cwd = process.cwd();
+const cwd = path.resolve(process.cwd());
 const targetEnv = path.join(cwd, ".env");
 
 if (fs.existsSync(targetEnv) && !force) {
@@ -56,11 +58,14 @@ let sourceLabel = "";
 if (isWorktree && fs.existsSync(mainEnv)) {
   sourcePath = mainEnv;
   sourceLabel = "main checkout .env";
+} else if (fs.existsSync(targetEnv)) {
+  sourcePath = targetEnv;
+  sourceLabel = "existing .env";
 } else if (fs.existsSync(exampleEnv)) {
   sourcePath = exampleEnv;
   sourceLabel = ".env.example";
 } else {
-  console.error("Could not find a main checkout .env or .env.example to copy from.");
+  console.error("Could not find a main checkout .env, existing .env, or .env.example to copy from.");
   process.exit(1);
 }
 
@@ -85,6 +90,35 @@ function sanitize(value) {
     .replace(/^-+|-+$/g, "") || "moopa";
 }
 
+function collectReservedPorts() {
+  const reserved = new Set();
+  const porcelain = git(["worktree", "list", "--porcelain"]);
+  if (!porcelain) return reserved;
+
+  const worktreePaths = [];
+  for (const line of porcelain.split(/\r?\n/)) {
+    if (line.startsWith("worktree ")) {
+      worktreePaths.push(path.resolve(line.slice("worktree ".length).trim()));
+    }
+  }
+
+  for (const wtPath of worktreePaths) {
+    if (wtPath === cwd) continue;
+    const envPath = path.join(wtPath, ".env");
+    if (!fs.existsSync(envPath)) continue;
+    try {
+      const text = fs.readFileSync(envPath, "utf8");
+      for (const key of ["MOOPA_HTTPS_PORT", "MOOPA_HTTP_PORT"]) {
+        const match = text.match(new RegExp(`^${key}=(\\d+)\\s*$`, "m"));
+        if (match) reserved.add(Number(match[1]));
+      }
+    } catch {
+      // ignore unreadable sibling .env
+    }
+  }
+  return reserved;
+}
+
 function isPortFree(port, host) {
   return new Promise((resolve) => {
     const server = net.createServer();
@@ -97,8 +131,10 @@ function isPortFree(port, host) {
   });
 }
 
-async function findFreePort(start, end, skip = new Set()) {
-  for (let port = start; port <= end; port++) {
+async function findFreePort(start, end, offset, skip = new Set()) {
+  const span = end - start + 1;
+  for (let i = 0; i < span; i++) {
+    const port = start + ((offset + i) % span);
     if (skip.has(port)) continue;
     const freeAny = await isPortFree(port, "0.0.0.0");
     if (!freeAny) continue;
@@ -122,11 +158,15 @@ function setEnvVar(content, key, value) {
 }
 
 const slug = sanitize(readSlug());
-const hash = crypto.createHash("sha256").update(path.resolve(cwd)).digest("hex").slice(0, 6);
+const digest = crypto.createHash("sha256").update(cwd).digest();
+const hash = digest.toString("hex").slice(0, 6);
+const portOffset = digest.readUInt16BE(0);
 const composeProjectName = `${slug}-wt-${hash}`;
 
-const httpsPort = await findFreePort(8443, 8543);
-const httpPort = await findFreePort(8080, 8180, new Set([httpsPort]));
+const reservedPorts = collectReservedPorts();
+const httpsPort = await findFreePort(8443, 8543, portOffset, reservedPorts);
+reservedPorts.add(httpsPort);
+const httpPort = await findFreePort(8080, 8180, portOffset, reservedPorts);
 
 let envContent = fs.readFileSync(sourcePath, "utf8");
 envContent = setEnvVar(envContent, "COMPOSE_PROJECT_NAME", composeProjectName);
