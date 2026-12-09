@@ -29,17 +29,18 @@ the database asleep"): bots request them around the clock, and a HEAD request ru
 
 ## Running locally
 
-- **Start with `make up`** and stop with `make down`, never a bare `docker compose up`: `make up` makes the HTTPS
-  certificate the browser trusts first. Each app runs in its own container, and Caddy routes
-  `https://<app>.localhost/` to it.
+- **Start with `make up` only when verifying running code**, and always stop with `make down` before finishing or
+  handing off a checkout. Never use a bare `docker compose up`: `make up` makes the HTTPS certificate the browser
+  trusts first. Each app runs in its own container, and Caddy routes `https://<app>.localhost/` to it.
 - **The project has no database of its own.** Its **dev database**, named by `PROJECT_DSN_*` in `.env`, is outside
   it. With an operator, `OPERATOR-RULES.md` ("Running a project locally") says where it is, how to make an empty one,
   and when it may be refreshed from production. `/setup/` runs only on an empty dev database.
-- **A second local run beside another** (another worktree, or another project using 443) sets its own
-  `COMPOSE_PROJECT_NAME`, `MOOPA_HTTPS_PORT` and `MOOPA_HTTP_PORT` in its `.env`, never in `moopa.json`. Its apps are
-  then `https://<app>.localhost:<MOOPA_HTTPS_PORT>/`. Worktrees share the project's dev database. Browsers don't
-  separate cookies by port: if two local runs on the same hostname sign each other out, use a separate browser profile
-  for one.
+- **A second local run beside another** (a git worktree, or another project using 443) sets its own
+  `COMPOSE_PROJECT_NAME`, `MOOPA_HTTPS_PORT` and `MOOPA_HTTP_PORT` in its `.env`, never in `moopa.json`. Run
+  `node code/moopa/scripts/worktree-env.mjs` in the worktree to bootstrap `.env` from the main checkout's dev `.env`
+  (falling back to `.env.example`) with a unique `COMPOSE_PROJECT_NAME` and free host ports. Its apps are then
+  `https://<app>.localhost:<MOOPA_HTTPS_PORT>/`. Worktrees share the project's dev database. Browsers don't separate
+  cookies by port: if two local runs on the same hostname sign each other out, use a separate browser profile for one.
 
 ---
 
@@ -224,13 +225,29 @@ The project's dev database is outside it (Running locally, above).
 
 ---
 
-## Browser/UI Validation
+## Verification & Browser/UI Validation
 
-For UI work:
+Verify changes in two tiers:
 
-- Render the affected route in the browser.
-- Check browser console errors.
-- Check page errors.
-- Capture screenshots when visual polish is relevant.
+### 1. Static & CFML runtime checks (always, as applicable)
+
+- Run `node --check` on modified JavaScript files.
+- If routes or page links changed, run the `route-map` check so `route_links.json` stays in step.
+- When verifying running `.cfc`, `.cfm`, or SQL changes:
+  1. Ensure the local dev database is running (`OPERATOR-RULES.md`, "Running a project locally").
+  2. In a worktree without `.env`, run `node code/moopa/scripts/worktree-env.mjs` first.
+  3. Start the stack with `make up`.
+  4. Hit every modified route (for example with `curl -k`; for authenticated routes under
+     `APP_ENVIRONMENT=development`, use the dev sign-in link shown on the sign-in page).
+  5. Check `make logs` and confirm zero RustCFML compile or runtime errors.
+  6. Stop and remove the containers with `make down` before finishing.
+
+### 2. Browser/UI validation (UI changes when requested or under autonomous verification)
+
+When a change touches UI and browser verification is requested (or authorized by an autonomous workflow):
+
+- Render the affected route in the sanctioned browser tool (in T3 Code, `preview_*` only when browser work was asked
+  or authorized; close any tab you opened before replying).
+- Check browser console errors and page errors.
 - Validate Alpine interactions, not just static HTML.
-- For JavaScript changes, run syntax checks such as `node --check` when applicable.
+- Capture screenshots when visual polish is relevant.
