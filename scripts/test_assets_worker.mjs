@@ -510,11 +510,15 @@ globalThis.fetch = async (source, init) => {
     check("resizer can read signed original", imageSource.status, 200);
     return new Response("thumbnail", { headers: { "Content-Type": "image/jpeg" } });
   }
+  if ("cache" in init) throw new TypeError("Older Worker without cache_option_enabled");
+  check("S3 origin reads bypass caching", init.cf?.cacheTtlByStatus?.["100-599"], -1);
   reads.push({ method: init.method, path: url.pathname });
   check("S3 uses only the configured HTTPS origin", url.origin, "https://bucket.example.com");
   check("S3 never follows redirects", init.redirect, "manual");
   check("S3 signs the exact read", validS3Request(url, init), true);
   const headers = { ETag: '"version"', "Content-Type": "application/pdf", "Content-Length": "5" };
+  if (url.pathname.endsWith("/weak.pdf")) headers.ETag = 'W/"version"';
+  if (url.pathname.endsWith("/broken.pdf")) headers.ETag = 'W/"version';
   if (url.pathname.endsWith(".jpg")) headers["Content-Type"] = "image/jpeg";
   if (url.pathname === "/missing") return new Response(null, { status: 404 });
   if (url.pathname === "/redirect") return Response.redirect("https://other.example.com");
@@ -548,6 +552,19 @@ check("published file condition", (await s3Request("https://www.example.com/docs
 check("published key scoped to site", reads.at(-1).path, "/public/www/docs/info.pdf");
 check("PDF service with S3", (await s3Request(await signedPageUrl("sample.pdf", { render: "400" }))).status, 200);
 check("PDF checks metadata first", reads.at(-1).method, "HEAD");
+const weakUrl = "https://www.example.com/docs/weak.pdf";
+const weakOriginal = await s3Request(await signedUrl("docs/weak.pdf"));
+check("signed file preserves weak validator", weakOriginal.headers.get("ETag"), 'W/"version"');
+check("malformed validator fails closed", (await s3Request(await signedUrl("docs/broken.pdf"))).status, 502);
+for (const method of ["HEAD", "GET"]) {
+  const unchanged = await s3Request(weakUrl, { method, headers: { "If-None-Match": '"version"' } });
+  check(`weak ${method} validator matches`, unchanged.status, 304);
+  check(`weak ${method} validator retained on 304`, unchanged.headers.get("ETag"), 'W/"version"');
+}
+const weakRange = await s3Request(weakUrl, { headers: { Range: "bytes=-2", "If-Range": '"version"' } });
+check("weak validator cannot resume a byte range", weakRange.status, 200);
+check("weak range fallback includes whole representation", await weakRange.text(), "12345");
+check("weak range fallback retains weak validator", weakRange.headers.get("ETag"), 'W/"version"');
 const thumbnailUrl = await signedUrl("photos/100%.jpg", "i");
 const beforeThumb = reads.length;
 check("S3 thumbnail", await (await s3Request(thumbnailUrl)).text(), "thumbnail");

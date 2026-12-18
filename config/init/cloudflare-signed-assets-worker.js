@@ -166,7 +166,7 @@ async function handlePublishedRaw({ request, env, method, objectKey }) {
   if (method === "HEAD") {
     const head = await publishedHead(env, objectKey);
     if (head instanceof Response) return head;
-    if (ifNoneMatch && etagListMatches(ifNoneMatch, head.etag)) return publishedNotModified(head.etag);
+    if (ifNoneMatch && etagListMatches(ifNoneMatch, head.etag)) return publishedNotModified(head);
     const headers = publishedFileHeaders(head, objectKey);
     headers.set("Content-Length", String(head.size));
     return new Response(null, { status: 200, headers });
@@ -182,8 +182,9 @@ async function handlePublishedRaw({ request, env, method, objectKey }) {
   if (range) {
     const head = await publishedHead(env, objectKey);
     if (head instanceof Response) return head;
-    if (ifNoneMatch && etagListMatches(ifNoneMatch, head.etag)) return publishedNotModified(head.etag);
-    if (ifRange && ifRange.trim() !== `"${head.etag}"`) {
+    if (ifNoneMatch && etagListMatches(ifNoneMatch, head.etag)) return publishedNotModified(head);
+    // A weak validator cannot identify the exact bytes needed to resume a download.
+    if (head.weak || (ifRange && ifRange.trim() !== quotedTag(head))) {
       range = null;
     } else if (!servedRange(range, head.size)) {
       return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${head.size}` } });
@@ -204,11 +205,11 @@ async function handlePublishedRaw({ request, env, method, objectKey }) {
   if (obj instanceof Response) return obj;
 
   // R2 answers an object without a body when onlyIf failed: the browser's copy is this one.
-  if (!("body" in obj) || !obj.body) return publishedNotModified(obj.etag);
+  if (!("body" in obj) || !obj.body) return publishedNotModified(obj);
 
   const headers = publishedFileHeaders(obj, objectKey);
   // Replaced between the look and the read, the range was for another version: the whole file is the answer.
-  if (range && obj.etag !== rangeVersion) {
+  if (range && (obj.weak || obj.etag !== rangeVersion)) {
     await obj.body.cancel();
     return publishedWhole(env, objectKey);
   }
@@ -259,14 +260,18 @@ function publishedFileHeaders(obj, objectKey) {
     headers.set("Content-Type", "application/octet-stream");
     headers.set("Content-Disposition", `attachment; filename="${downloadFilename(objectKey)}"`);
   }
-  headers.set("ETag", `"${obj.etag}"`);
+  headers.set("ETag", quotedTag(obj));
   headers.set("Accept-Ranges", "bytes");
   applyPublishedCaching(headers);
   return headers;
 }
 
-function publishedNotModified(etag) {
-  const headers = new Headers({ ETag: `"${etag}"` });
+function quotedTag({ etag, weak }) {
+  return `${weak ? "W/" : ""}"${etag}"`;
+}
+
+function publishedNotModified(object) {
+  const headers = new Headers({ ETag: quotedTag(object) });
   applyPublishedCaching(headers);
   return new Response(null, { status: 304, headers });
 }
@@ -286,9 +291,9 @@ async function handlePublishedImage({ request, env, ctx, url, method, objectKey,
     return new Response("Only images are resized", { status: 415 });
   }
 
-  const version = `${head.etag}-w${width}`;
+  const version = { etag: `${head.etag}-w${width}`, weak: head.weak };
   const ifNoneMatch = etagList(request.headers.get("If-None-Match"));
-  if (ifNoneMatch && etagListMatches(ifNoneMatch, version)) {
+  if (ifNoneMatch && etagListMatches(ifNoneMatch, version.etag)) {
     return publishedNotModified(version);
   }
 
@@ -296,7 +301,7 @@ async function handlePublishedImage({ request, env, ctx, url, method, objectKey,
   const cached = await caches.default.match(cacheKey);
   if (cached) {
     // Only what describes the image: anything the cache adds (an Age past five minutes) would make it stale at once.
-    const headers = new Headers({ "Content-Type": cached.headers.get("Content-Type") || storedType, ETag: `"${version}"` });
+    const headers = new Headers({ "Content-Type": cached.headers.get("Content-Type") || storedType, ETag: quotedTag(version) });
     const cachedLength = cached.headers.get("Content-Length");
     if (cachedLength) headers.set("Content-Length", cachedLength);
     applyPublishedCaching(headers);
@@ -327,7 +332,7 @@ async function handlePublishedImage({ request, env, ctx, url, method, objectKey,
     return new Response("Resize failed", { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 
-  const headers = new Headers({ "Content-Type": resizedType, ETag: `"${version}"` });
+  const headers = new Headers({ "Content-Type": resizedType, ETag: quotedTag(version) });
   const length = transformed.headers.get("Content-Length");
   if (length) headers.set("Content-Length", length);
   const answerHeaders = new Headers(headers);
@@ -574,7 +579,7 @@ async function handleAssetProxy({ request, env, objectKey, method, url }) {
   if (!opensInline(contentType)) {
     headers.set("Content-Disposition", `attachment; filename="${downloadFilename(objectKey)}"`);
   }
-  if (obj.etag) headers.set("ETag", obj.etag);
+  if (obj.etag !== undefined) headers.set("ETag", env.STORAGE_PROVIDER === "s3" ? quotedTag(obj) : obj.etag);
 
   // Partial only when a range was asked for: R2 reports a range on every object it returns, asked for or not, so
   // obj.range can't say whether this answer is partial.
@@ -1300,10 +1305,14 @@ function s3Bucket(env) {
     if (onlyIf) headers.set("If-None-Match", onlyIf.get("If-None-Match"));
 
     const response = await fetch(`https://${host}${path}`, {
-      method, headers, redirect: "manual", cache: "no-store",
+      method, headers, redirect: "manual",
+      // Negative TTL bypasses caching on GET and HEAD even on older Workers without cache_option_enabled.
+      cf: { cacheTtlByStatus: { "100-599": -1 } },
     });
-    const etag = (response.headers.get("ETag") || "").replace(/^"|"$/g, "");
-    if (response.status === 304 && onlyIf && etag) return { etag };
+    const tag = /^(W\/)?"([\x21\x23-\x7e\x80-\xff]*)"$/.exec(response.headers.get("ETag") || "");
+    const etag = tag?.[2];
+    const weak = Boolean(tag?.[1]);
+    if (response.status === 304 && onlyIf && tag) return { etag, weak };
     if (response.status !== (range ? 206 : 200)) {
       await response.body?.cancel();
       if (response.status === 404) return null;
@@ -1315,14 +1324,14 @@ function s3Bucket(env) {
     const contentRange = response.headers.get("Content-Range");
     const size = Number(range ? contentRange?.split("/")[1] : length);
     const slice = range && servedRange(range, size);
-    if (!etag || !length || !Number.isSafeInteger(size) || size < 0 ||
+    if (!tag || !length || !Number.isSafeInteger(size) || size < 0 ||
         (range && (!slice || slice.length !== Number(length) ||
           contentRange !== `bytes ${slice.offset}-${slice.offset + slice.length - 1}/${size}`))) {
       await response.body?.cancel();
       throw new Error("Invalid S3 metadata");
     }
     return {
-      etag, size, httpMetadata: { contentType: response.headers.get("Content-Type") },
+      etag, weak, size, httpMetadata: { contentType: response.headers.get("Content-Type") },
       body: response.body, arrayBuffer: () => response.arrayBuffer(),
     };
   }
