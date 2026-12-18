@@ -184,7 +184,7 @@ async function handlePublishedRaw({ request, env, method, objectKey }) {
     if (head instanceof Response) return head;
     if (ifNoneMatch && etagListMatches(ifNoneMatch, head.etag)) return publishedNotModified(head);
     // A weak validator cannot identify the exact bytes needed to resume a download.
-    if (head.weak || (ifRange && ifRange.trim() !== quotedTag(head))) {
+    if (ifRange && (head.weak || ifRange.trim() !== quotedTag(head))) {
       range = null;
     } else if (!servedRange(range, head.size)) {
       return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${head.size}` } });
@@ -209,7 +209,7 @@ async function handlePublishedRaw({ request, env, method, objectKey }) {
 
   const headers = publishedFileHeaders(obj, objectKey);
   // Replaced between the look and the read, the range was for another version: the whole file is the answer.
-  if (range && (obj.weak || obj.etag !== rangeVersion)) {
+  if (range && ((ifRange && obj.weak) || obj.etag !== rangeVersion)) {
     await obj.body.cancel();
     return publishedWhole(env, objectKey);
   }
@@ -1291,7 +1291,7 @@ function s3Bucket(env) {
   if (!host || !/^[a-z0-9.-]+$/.test(host) || !region || !/^[a-z0-9-]+$/.test(region) ||
       !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY) return null;
 
-  async function read(method, key, { range, onlyIf } = {}) {
+  async function read(method, key, { range } = {}) {
     const path = "/" + key.split("/").map((part) => {
       // URL parsers collapse dot segments, which would fetch a different key.
       if (part === "." || part === "..") throw new Error("Invalid object path");
@@ -1302,7 +1302,6 @@ function s3Bucket(env) {
       const end = range.length === undefined ? "" : range.offset + range.length - 1;
       headers.set("Range", "suffix" in range ? `bytes=-${range.suffix}` : `bytes=${range.offset}-${end}`);
     }
-    if (onlyIf) headers.set("If-None-Match", onlyIf.get("If-None-Match"));
 
     const response = await fetch(`https://${host}${path}`, {
       method, headers, redirect: "manual",
@@ -1312,7 +1311,6 @@ function s3Bucket(env) {
     const tag = /^(W\/)?"([\x21\x23-\x7e\x80-\xff]*)"$/.exec(response.headers.get("ETag") || "");
     const etag = tag?.[2];
     const weak = Boolean(tag?.[1]);
-    if (response.status === 304 && onlyIf && tag) return { etag, weak };
     if (response.status !== (range ? 206 : 200)) {
       await response.body?.cancel();
       if (response.status === 404) return null;
@@ -1335,7 +1333,20 @@ function s3Bucket(env) {
       body: response.body, arrayBuffer: () => response.arrayBuffer(),
     };
   }
-  return { head: (key) => read("HEAD", key), get: (key, options) => read("GET", key, options) };
+  // Some origins reject weak tags or compare them literally. Match locally and return
+  // metadata alone on a hit, as R2 does. Check again if the file changes after HEAD.
+  async function get(key, options = {}) {
+    const tags = etagList(options.onlyIf?.get("If-None-Match"));
+    if (!tags) return read("GET", key, options);
+    const head = await read("HEAD", key);
+    if (!head) return null;
+    if (etagListMatches(tags, head.etag)) return { etag: head.etag, weak: head.weak };
+    const object = await read("GET", key, options);
+    if (!object || !etagListMatches(tags, object.etag)) return object;
+    await object.body?.cancel();
+    return { etag: object.etag, weak: object.weak };
+  }
+  return { head: (key) => read("HEAD", key), get };
 }
 
 // S3 Signature Version 4 for GET and HEAD with no query string or request body.

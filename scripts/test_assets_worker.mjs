@@ -518,11 +518,13 @@ globalThis.fetch = async (source, init) => {
   check("S3 signs the exact read", validS3Request(url, init), true);
   const headers = { ETag: '"version"', "Content-Type": "application/pdf", "Content-Length": "5" };
   if (url.pathname.endsWith("/weak.pdf")) headers.ETag = 'W/"version"';
+  if (url.pathname.endsWith("/replaced.pdf") && init.method === "GET") headers.ETag = 'W/"replacement"';
   if (url.pathname.endsWith("/broken.pdf")) headers.ETag = 'W/"version';
   if (url.pathname.endsWith(".jpg")) headers["Content-Type"] = "image/jpeg";
   if (url.pathname === "/missing") return new Response(null, { status: 404 });
   if (url.pathname === "/redirect") return Response.redirect("https://other.example.com");
-  if (init.headers.get("If-None-Match") === '"version"') return new Response(null, { status: 304, headers });
+  // This origin rejects conditional headers. The adapter must compare validators locally.
+  if (init.headers.has("If-None-Match")) return new Response(null, { status: 400 });
   const range = init.headers.get("Range");
   if (range === "bytes=9-") return new Response(null, { status: 416 });
   if (range === "bytes=-2") return new Response("45", {
@@ -561,6 +563,24 @@ for (const method of ["HEAD", "GET"]) {
   check(`weak ${method} validator matches`, unchanged.status, 304);
   check(`weak ${method} validator retained on 304`, unchanged.headers.get("ETag"), 'W/"version"');
 }
+for (const tag of ['W/"version"', '"old", W/"version"', '*']) {
+  const before = reads.length;
+  const cached = await s3Request(weakUrl, { headers: { "If-None-Match": tag } });
+  check("S3 revalidation uses weak comparison", cached.status, 304);
+  check("matching validator only needs metadata", reads.slice(before).map((r) => r.method).join(), "HEAD");
+}
+const s3Changed = await s3Request(weakUrl, { headers: { "If-None-Match": 'W/"old"' } });
+check("stale validator gets current body", await s3Changed.text(), "12345");
+const replacedDuringGet = await s3Request("https://www.example.com/docs/replaced.pdf", {
+  headers: { "If-None-Match": '"replacement"' },
+});
+check("revalidation checks the downloaded version too", replacedDuringGet.status, 304);
+check("revalidation returns the replacement validator", replacedDuringGet.headers.get("ETag"), 'W/"replacement"');
+const plainRange = await s3Request(weakUrl, { headers: { Range: "bytes=-2" } });
+check("plain range accepts a weak validator", plainRange.status, 206);
+check("plain range serves only requested bytes", await plainRange.text(), "45");
+check("plain range includes current extent", plainRange.headers.get("Content-Range"), "bytes 3-4/5");
+check("plain range preserves weak validator", plainRange.headers.get("ETag"), 'W/"version"');
 const weakRange = await s3Request(weakUrl, { headers: { Range: "bytes=-2", "If-Range": '"version"' } });
 check("weak validator cannot resume a byte range", weakRange.status, 200);
 check("weak range fallback includes whole representation", await weakRange.text(), "12345");
