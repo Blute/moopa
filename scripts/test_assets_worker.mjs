@@ -7,7 +7,7 @@
 // Run from Moopa's root:
 //   node scripts/test_assets_worker.mjs
 
-import { webcrypto } from "node:crypto";
+import { createHash, createHmac, randomBytes, webcrypto } from "node:crypto";
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -481,6 +481,80 @@ globalThis.fetch = realFetch;
 const unsigned = await worker.fetch(new Request("https://assets.example.com/a/photos/house.jpg"), env, { waitUntil() {} });
 check("an unsigned URL is refused", unsigned.status, 401);
 check("...and its refusal is nosniff too", unsigned.headers.get("X-Content-Type-Options"), "nosniff");
+
+// S3 at the fetch boundary, with no R2 binding and no network. Recompute SigV4 independently
+// with Node crypto, including the exact URL path that reached the origin.
+const s3Env = {
+  SIGNING_KEY_B64: KEY_B64, PDF_PAGES: pdfPages, PUBLIC_SITES: publicEnv.PUBLIC_SITES,
+  STORAGE_PROVIDER: "s3", S3_BUCKET_HOST: "bucket.example.com", S3_REGION: "us-east-1",
+  S3_ACCESS_KEY_ID: randomBytes(8).toString("hex"), S3_SECRET_ACCESS_KEY: randomBytes(16).toString("hex"),
+};
+function validS3Request(url, { method, headers }) {
+  const time = headers.get("x-amz-date");
+  const day = time.slice(0, 8);
+  const scope = day + "/us-east-1/s3/aws4_request";
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const mac = (key, s) => createHmac("sha256", key).update(s).digest();
+  const signingKey = scope.split("/").reduce(mac, "AWS4" + s3Env.S3_SECRET_ACCESS_KEY);
+  const names = "host;x-amz-content-sha256;x-amz-date";
+  const canonical = `${method}\n${url.pathname}\n\nhost:${url.host}\nx-amz-content-sha256:${hash("")}\nx-amz-date:${time}\n\n${names}\n${hash("")}`;
+  const signature = mac(signingKey, `AWS4-HMAC-SHA256\n${time}\n${scope}\n${hash(canonical)}`).toString("hex");
+  return headers.get("x-amz-content-sha256") === hash("") &&
+    headers.get("Authorization") === `AWS4-HMAC-SHA256 Credential=${s3Env.S3_ACCESS_KEY_ID}/${scope}, SignedHeaders=${names}, Signature=${signature}`;
+}
+const reads = [];
+globalThis.fetch = async (source, init) => {
+  const url = new URL(source);
+  if (init.cf?.image) {
+    const imageSource = await s3Request(source);
+    check("resizer can read signed original", imageSource.status, 200);
+    return new Response("thumbnail", { headers: { "Content-Type": "image/jpeg" } });
+  }
+  reads.push({ method: init.method, path: url.pathname });
+  check("S3 uses only the configured HTTPS origin", url.origin, "https://bucket.example.com");
+  check("S3 never follows redirects", init.redirect, "manual");
+  check("S3 signs the exact read", validS3Request(url, init), true);
+  const headers = { ETag: '"version"', "Content-Type": "application/pdf", "Content-Length": "5" };
+  if (url.pathname.endsWith(".jpg")) headers["Content-Type"] = "image/jpeg";
+  if (url.pathname === "/missing") return new Response(null, { status: 404 });
+  if (url.pathname === "/redirect") return Response.redirect("https://other.example.com");
+  if (init.headers.get("If-None-Match") === '"version"') return new Response(null, { status: 304, headers });
+  const range = init.headers.get("Range");
+  if (range === "bytes=9-") return new Response(null, { status: 416 });
+  if (range === "bytes=-2") return new Response("45", {
+    status: 206, headers: { ...headers, "Content-Length": "2", "Content-Range": "bytes 3-4/5" },
+  });
+  return new Response(init.method === "HEAD" ? null : "12345", { headers });
+};
+const s3Request = (url, init, settings = s3Env) => worker.fetch(new Request(url, init), settings, { waitUntil() {} });
+const original = await signedUrl("files/a b+é(1).pdf");
+for (const invalid of [{ STORAGE_PROVIDER: "other" }, { S3_REGION: "" }, { S3_BUCKET_HOST: "example.com/path" }, { S3_SECRET_ACCESS_KEY: "" }]) {
+  check("invalid storage configuration fails closed", (await s3Request(original, {}, { ...s3Env, ...invalid })).status, 500);
+}
+check("tampered link rejected", (await s3Request(original.replace("files/", "other/"))).status, 401);
+check("no origin access on refusal", reads.length, 0);
+check("raw S3 body", await (await s3Request(original)).text(), "12345");
+check("encoded once", reads.at(-1).path, "/files/a%20b%2B%C3%A9%281%29.pdf");
+check("metadata without a body", (await s3Request(original, { method: "HEAD" })).headers.get("Content-Length"), "5");
+check("HEAD uses metadata only", reads.at(-1).method, "HEAD");
+const partial = await s3Request(original, { headers: { Range: "bytes=-2" } });
+check("suffix range reports total size", partial.headers.get("Content-Range"), "bytes 3-4/5");
+check("range body", await partial.text(), "45");
+check("unsatisfiable range", (await s3Request(original, { headers: { Range: "bytes=9-" } })).status, 416);
+check("ignored range refused", (await s3Request(original, { headers: { Range: "bytes=0-1" } })).status, 502);
+check("S3 missing", (await s3Request(await signedUrl("missing"))).status, 404);
+check("S3 redirect refused", (await s3Request(await signedUrl("redirect"))).status, 502);
+check("published file condition", (await s3Request("https://www.example.com/docs/info.pdf", { headers: { "If-None-Match": '"version"' } })).status, 304);
+check("published key scoped to site", reads.at(-1).path, "/public/www/docs/info.pdf");
+check("PDF service with S3", (await s3Request(await signedPageUrl("sample.pdf", { render: "400" }))).status, 200);
+check("PDF checks metadata first", reads.at(-1).method, "HEAD");
+const thumbnailUrl = await signedUrl("photos/100%.jpg", "i");
+const beforeThumb = reads.length;
+check("S3 thumbnail", await (await s3Request(thumbnailUrl)).text(), "thumbnail");
+check("resizer reads the exact key", reads.at(-1).path, "/photos/100%25.jpg");
+check("cached S3 thumbnail", await (await s3Request(thumbnailUrl)).text(), "thumbnail");
+check("one S3 read across both thumbnails", reads.length - beforeThumb, 1);
+globalThis.fetch = realFetch;
 
 console.log(`\n${checks} checks, ${failures} failing`);
 process.exit(failures ? 1 : 0);

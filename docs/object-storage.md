@@ -95,6 +95,25 @@ An endpoint answers a refusal with `refused(result)`, a 422 marked `X-Refusal` t
 
 The signed assets Worker (`config/init/cloudflare-signed-assets-worker.js`) answers every request `X-Content-Type-Options: nosniff`, and opens only images, video, audio and PDFs in the browser. Anything else a raw asset (`/a/`) is stored as, SVG and HTML included, is a download (`Content-Disposition: attachment`), so a signed link can never show a page on the asset hostname. `node scripts/test_assets_worker.mjs` checks it, and what `/p/` asks of the PDF service.
 
+### Upgrading the signed assets Worker to read from S3
+
+Existing R2 deployments need no changes. With `STORAGE_PROVIDER` omitted or set to `r2`, the Worker reads its `ASSETS_BUCKET` R2 binding as before.
+
+To serve an existing private S3-compatible bucket, redeploy `config/init/cloudflare-signed-assets-worker.js` with these Worker settings:
+
+| Setting | Value |
+| --- | --- |
+| `STORAGE_PROVIDER` | `s3` |
+| `S3_BUCKET_HOST` | Bucket-qualified origin hostname, e.g. `example-bucket.s3.us-east-1.amazonaws.com`, without scheme, port or path |
+| `S3_REGION` | Signing region for that origin, e.g. `us-east-1` |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Worker secrets for a dedicated read-only key scoped to this bucket |
+
+Use the direct HTTPS endpoint with virtual-hosted addressing and Signature Version 4. The Worker sends only HEAD and GET requests, including byte ranges. It refuses redirects. It needs no listing or write permissions. An origin that hides missing files with 403 will produce a 502 upstream error. The Worker maps an explicit 404 to 404.
+
+Keep the existing signing settings, image transformations and PDF service binding. The Worker signs each origin read privately. The browser still uses the same signed asset URLs. This setting covers all reads including published files. It neither moves objects nor changes uploads. Keep the app writing to the same bucket. There is no fallback between stores. To switch back, bind `ASSETS_BUCKET`, select `r2` and remove the S3 secrets after verifying the objects are present at the same keys.
+
+Run `node scripts/test_assets_worker.mjs` locally. It uses in-memory fixtures for both backends and needs no credentials.
+
 ### A page of a PDF as an image
 
 `/p/` answers one page of a stored PDF as an image, so a PDF gets a thumbnail or a page preview without anything being made or stored when it is uploaded. Sign it like any other asset, with kind `p` (or `page`):
@@ -246,7 +265,7 @@ The signed assets Worker answers published files when its **`PUBLIC_SITES`** set
 - A hostname in `PUBLIC_SITES` **only ever answers published files**, from its own site's `public/<site>/` prefix: no signed asset, no other site's file and no other key can be reached through it. The asset hostname still wants a signature for everything, `public/` keys included.
 - **Only images, video, audio and PDFs open in the browser.** Anything else is a download typed `application/octet-stream`, so a published file can never show a page on the site, nor be loaded there as a script or a style. Every answer is `nosniff`.
 - **Each file has one address:** a path with any percent-encoding is a 404, since an address never needs it.
-- **Caching:** an answer carries an `ETag` and `Cache-Control: public, max-age=300`, so a replaced file shows within five minutes. `If-None-Match` (a list, or `*`) is answered 304 before any range. A range is served only when its `If-Range`, if any, names the current version; otherwise the whole file is the answer, so a resumed download never mixes two versions of a replaced file. Unresized files are read from R2 on each request; browsers keep them five minutes.
+- **Caching:** an answer carries an `ETag` and `Cache-Control: public, max-age=300`, so a replaced file shows within five minutes. `If-None-Match` (a list, or `*`) is answered 304 before any range. A range is served only when its `If-Range`, if any, names the current version; otherwise the whole file is the answer, so a resumed download never mixes two versions of a replaced file. Unresized files are read from the configured bucket on each request; browsers keep them five minutes.
 - **An image is resized** with `?width=`, from a fixed set of widths only (160, 320, 480, 640, 800, 1024, 1200, 1600, 2000), and only when the stored file is a raster image (JPEG, PNG, WebP, GIF, AVIF). Any other width is a 400; another type a 415; an address with nothing published a 404, all without asking the resizer. A resize answer carries an `ETag` for its version and width and is kept as above; an answer Cloudflare didn't resize (see below) is `no-store` with no `ETag`, so it is asked for again each time. The resizer reads the original at one address per version of the file, and each width is kept at the edge per address, width and version, so a replaced image shows at once and an unchanged one is resized once. A failed resize is a 502 that nothing keeps.
 - **Resizing needs Images Transformations on the site's zone** (and the asset hostname allowed as a source when it is in another zone). Without them Cloudflare answers the original: it is served, but never kept at the edge as a resized copy (the Worker keeps only answers marked `Cf-Resized`), and a file replaced while it was being resized is never kept under the version looked up. One edge remains: Cloudflare's own transformation cache may keep such a replacement under the replaced version's source address, which only shows if that exact earlier file is published again at the same address.
 - **`ASSETS_ORIGIN`** is the Worker's own hostname (`https://<the asset hostname>`), where the resizer reads the original: a request to the site's hostname would go to the site's app, not back to the Worker. Without it, or set to a published site's hostname, a resize answers 500.
