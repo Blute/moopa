@@ -233,7 +233,28 @@ The project's dev database is outside it (Running locally, above).
 
 ## Verification & Browser/UI Validation
 
-Verify changes in two tiers:
+### What to verify and what to keep
+
+Verify every meaningful change. Start with the outcome the user or domain rules require. Run relevant existing
+checks and use disposable scripts or manual checks for the rest. For a risky change, try a case that challenges
+the implementation's assumptions. For example, check that a second organisation cannot read the first one's
+record even if the route metadata would allow it. Metadata alone can only tell you whether the code agrees with it.
+
+**Default to no new permanent test.** Keep one when a consequential mistake is easy to miss, a later change
+could plausibly reintroduce it, and the test can express the lasting rule through observable behaviour. Prefer
+extending an existing case. Check a framework guarantee once in Moopa and keep project-specific rules in the
+project. Avoid assertions about source text, private calls or behaviour already guaranteed by another check.
+
+Prove a kept test can fail for the intended reason, using the original bug or a temporary local change that
+breaks the rule. Restore the working version and rerun it. Keep useful synthetic examples such as a corrected
+reading or an unusually tall image when they can serve several checks. Discard one-off scripts. When a valid
+refactor breaks a test, check the rule before changing the assertion. Consolidate duplicates while preserving
+distinct risks. A test that rarely fails can still protect an important boundary.
+
+Report what you checked, any failures and what remains unverified. For each new permanent test, give one
+sentence naming the rule and how you demonstrated the failure.
+
+Apply the following checks as appropriate.
 
 ### 1. Static & CFML runtime checks (always, as applicable)
 

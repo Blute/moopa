@@ -13,6 +13,7 @@ Moopa is a CFML framework on the RustCFML engine: file-based routes, table defin
 - Read [README.md](README.md) and the doc for the area you are changing (`docs/`). UI work follows [docs/design.md](docs/design.md): Moopa's classes and tokens, no utility classes, no CSS build.
 - Check `.agents/skills/` for a skill that covers the task, and follow it. A skill that is wrong gets fixed here, in the same pull request as the code it describes.
 - Keep a doc or skill current in the same pull request that changes the behaviour it describes.
+- Follow [what to verify and what to keep](docs/conventions.md#what-to-verify-and-what-to-keep) for framework changes too.
 
 ## Production apps run this code
 
