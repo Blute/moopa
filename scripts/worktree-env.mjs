@@ -8,6 +8,7 @@ import path from "node:path";
 import net from "node:net";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { runningStacks } from "./local-stacks.mjs";
 
 const args = new Set(process.argv.slice(2));
 if (args.has("--help") || args.has("-h")) {
@@ -181,3 +182,13 @@ console.log(`  MOOPA_HTTPS_PORT=${httpsPort}`);
 console.log(`  MOOPA_HTTP_PORT=${httpPort}`);
 console.log(`Start with: make up  (apps at https://<app>.localhost:${httpsPort}/)`);
 console.log("Stop when done: make down");
+
+// Containers left behind by deleted worktrees use the memory this run needs. A report only: nothing is stopped here.
+try {
+  const gone = runningStacks().filter((s) => s.gone);
+  if (gone.length) {
+    console.log(`${gone.length} running Compose project(s) belong to folders that no longer exist: node code/moopa/scripts/local-stacks.mjs`);
+  }
+} catch {
+  // Docker isn't running, so nothing is using its memory.
+}
