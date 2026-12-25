@@ -1,0 +1,73 @@
+# Disposable Hub verification
+
+Use this opt-in helper when an operator permits a temporary PostgreSQL container for
+synthetic checks. It starts a committed project snapshot with its pinned Moopa
+revision. Uncommitted edits are excluded. Ordinary development keeps its existing
+database and workflow.
+
+Run from the project root with Python 3.12+, Git, a local Docker engine and a
+trusted checkout with its submodule initialised. Have both images available
+locally. The project's Dockerfile supplies the RustCFML runtime with curl.
+Choose a PostgreSQL 18 image with the extensions the project's initialisation
+SQL needs. The helper never pulls an image.
+
+```sh
+python3 code/moopa/scripts/disposable.py up sample --database-image example-postgres:18
+```
+
+If Docker has exhausted its network pool, supply an unused private CIDR with
+`--subnet`. Use a distinct name for each run. The output identifies both commits.
+The helper mounts a read-only Git archive, generates credentials, creates a
+temporary data directory in memory and connects the two containers to one
+internal network. It publishes no ports. Requests use curl on loopback inside
+Hub. No host .env, hosted database, email delivery or browser gateway is needed.
+Use trusted code and images only. Docker administrators can inspect containers,
+including their temporary credentials. Keep logs and cookie files private.
+
+The initial SQL comes from the project and Moopa, followed by the Hub schema
+preview. When the starter's first-run gate is present the preview uses the
+setup path. This creates the schema only. It does not run onboarding or load
+business data. Hub restarts and must report a clean second preview.
+
+## Exercise the application
+
+Keep the scenario and synthetic data in the project. This example assumes
+the project provides a SQL fixture and an authenticated orders route.
+
+```sh
+PYTHONPATH=code/moopa/scripts python3 - <<'PY'
+from pathlib import Path
+from disposable import Run, Session
+
+run = Run("sample")
+run.sql(Path("fixtures/orders.sql").read_text())
+buyer = Session(run).login("buyer@example.com")
+other = Session(run).login("other@example.com")
+for session, expected in [(buyer, {"A"}), (other, {"B"})]:
+    status, data = session.endpoint("/orders/", "load", {"page": 1})
+    assert status == 200
+    assert [row["reference"] for row in data["records"]] == sorted(expected)
+PY
+```
+
+Each session has its own cookie jar. Sign-in uses the development email link
+and the application's approval and continue actions. Verify identity through
+a protected result. A redirect alone cannot establish authorisation. Check
+both allowed and excluded records. Use `request("/orders/")` for a page or
+`endpoint` for JSON. Both return status and body, without following redirects.
+Use synthetic example.com accounts only. The generated setup account is
+admin@example.com. Keep regular checks on ordinary users.
+
+## Inspect and remove
+
+```sh
+python3 code/moopa/scripts/disposable.py down sample
+python3 code/moopa/scripts/disposable.py down sample --remove
+```
+
+The first command checks ownership and reports what would be removed. The
+second removes those containers, their network and the private snapshot under
+`~/.local/share/moopa-verification/sample`. Follow the operator's cleanup rules.
+Stopping the database loses its data. After a failed start, try the dry run
+before removing anything. If ownership checks fail, inspect Docker and the
+recorded IDs manually. Never substitute another database or prune shared resources.
