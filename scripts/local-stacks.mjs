@@ -1,14 +1,24 @@
 #!/usr/bin/env node
-// Lists this machine's running Docker Compose projects, and marks the ones whose folder is gone: a deleted worktree
-// whose containers were never stopped. They keep using Docker's memory, and `make down` can no longer reach them.
-// Reads container names, labels and start times only. Stops containers only with --stop-gone, and never removes a
-// container, volume or image.
+// Lists this machine's running Docker Compose projects, and marks the ones whose folder is gone: usually a deleted
+// worktree whose containers were never stopped. They keep using Docker's memory, and `make down` can't reach them.
+// Reads container names, labels and start times only. A moved checkout looks the same as a deleted one, so nothing
+// is stopped but a project named with --stop. Never removes a container, volume or image.
 
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const docker = (args) => execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 });
+
+// Gone only when the system says there is nothing at that path. A folder that can't be read may still be in use.
+function isGone(dir) {
+  try {
+    fs.statSync(dir);
+    return false;
+  } catch (error) {
+    return error.code === "ENOENT";
+  }
+}
 
 // [{ name, dir, gone, days, ids }], the longest running first. Containers not started by Compose aren't listed.
 export function runningStacks() {
@@ -23,7 +33,7 @@ export function runningStacks() {
     // Without both labels there is no folder to check, so nothing here may call it gone.
     if (!name || !dir) continue;
     const key = `${name}\t${dir}`;
-    const stack = stacks.get(key) ?? { name, dir, gone: !fs.existsSync(dir), days: 0, ids: [] };
+    const stack = stacks.get(key) ?? { name, dir, gone: isGone(dir), days: 0, ids: [] };
     stack.days = Math.max(stack.days, Math.floor((Date.now() - Date.parse(started)) / 86_400_000));
     stack.ids.push(id);
     stacks.set(key, stack);
@@ -33,16 +43,16 @@ export function runningStacks() {
 
 function main(args) {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log(`Usage: node code/moopa/scripts/local-stacks.mjs [--stop-gone]
+    console.log(`Usage: node code/moopa/scripts/local-stacks.mjs [--stop <project>]
 
 Lists every running Compose project on this machine, with its age and folder.
 
-  --stop-gone  Stop (not remove) the containers of projects whose folder no longer exists`);
+  --stop <project>  Stop (not remove) that project's containers, if its folder no longer exists`);
     return 0;
   }
-  const unknown = args.filter((a) => a !== "--stop-gone");
-  if (unknown.length) {
-    console.error(`Unknown option: ${unknown.join(" ")}`);
+  const [option, target] = args;
+  if (args.length && (option !== "--stop" || !target || args.length > 2)) {
+    console.error("Usage: node code/moopa/scripts/local-stacks.mjs [--stop <project>]");
     return 64;
   }
 
@@ -53,6 +63,18 @@ Lists every running Compose project on this machine, with its age and folder.
     console.error("Docker didn't answer. Is it running?");
     return 1;
   }
+
+  if (target) {
+    const left = stacks.filter((s) => s.gone && s.name === target);
+    if (!left.length) {
+      console.error(`No running project called ${target} has lost its folder, so nothing was stopped.`);
+      return 1;
+    }
+    docker(["stop", ...left.flatMap((s) => s.ids)]);
+    console.log(`Stopped ${target}. Its containers and volumes are kept.`);
+    return 0;
+  }
+
   if (!stacks.length) {
     console.log("No Compose projects are running.");
     return 0;
@@ -60,16 +82,9 @@ Lists every running Compose project on this machine, with its age and folder.
   for (const s of stacks) {
     console.log(`${s.gone ? "FOLDER GONE" : "running    "}  ${s.name}  ${s.ids.length} container(s), up ${s.days} day(s)  ${s.dir}`);
   }
-
-  const gone = stacks.filter((s) => s.gone);
-  if (!gone.length) return 0;
-  if (!args.includes("--stop-gone")) {
-    console.log(`\n${gone.length} project(s) have no folder left. Check the list, then stop them with --stop-gone.`);
-    return 0;
-  }
-  for (const s of gone) {
-    docker(["stop", ...s.ids]);
-    console.log(`Stopped ${s.name}. Its containers and volumes are kept.`);
+  const gone = stacks.filter((s) => s.gone).length;
+  if (gone) {
+    console.log(`\n${gone} project(s) have no folder at that path any more: deleted, or moved and maybe still in use. Stop one with --stop <project>.`);
   }
   return 0;
 }
