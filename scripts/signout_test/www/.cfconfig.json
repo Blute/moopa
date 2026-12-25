@@ -1,0 +1,8 @@
+{
+  "server": { "host": "0.0.0.0", "port": 80 },
+  "datasources": { "project": { "driver": "postgresql", "host": "127.0.0.1", "port": "5432", "database": "probe", "username": "probe", "password": "", "default": true } },
+  "mappings": { "/moopa": "/moopa" },
+  "sessionStorage": "sessions",
+  "caches": { "sessions": { "provider": "datasource", "storage": true, "properties": { "datasource": "project", "table": "cf_session_data_rcfml" } } },
+  "session": { "reapIntervalSecs": 0 }
+}
