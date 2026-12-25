@@ -7,12 +7,16 @@ database and workflow.
 
 Run from the project root with Python 3.12+, Git, a local Docker engine and a
 trusted checkout with its submodule initialised. Have both images available
-locally. The project's Dockerfile supplies the RustCFML runtime with curl.
+locally. Supply the final Hub image built from the project's Dockerfile for
+the revision under test, including curl and any project-specific packages.
+Rebuild it when the runtime changes. The helper mounts the snapshot over
+/var/www/code, as in development. Use an image free of embedded credentials.
 Choose a PostgreSQL 18 image with the extensions the project's initialisation
 SQL needs. The helper never pulls an image.
 
 ```sh
-python3 code/moopa/scripts/disposable.py up sample --database-image example-postgres:18
+python3 code/moopa/scripts/disposable.py up sample \
+  --database-image example-postgres:18 --hub-image example-hub:local
 ```
 
 If Docker has exhausted its network pool, supply an unused private CIDR with
@@ -26,7 +30,11 @@ including their temporary credentials. Keep logs and cookie files private.
 
 The initial SQL comes from the project and Moopa, followed by the Hub schema
 preview. When the starter's first-run gate is present the preview uses the
-setup path. This creates the schema only. It does not run onboarding or load
+setup path. If startup reads missing tables, the initial preview can arrive
+with HTTP 500. The helper recognises the RustCFML HTML error suffix after
+the final SQL separator and applies only the preceding schema. Other error
+formats fail closed. The second preview must return HTTP 200.
+This creates the schema only. It does not run onboarding or load
 business data. Hub restarts and must report a clean second preview.
 
 ## Exercise the application
@@ -51,10 +59,14 @@ PY
 ```
 
 Each session has its own cookie jar. Sign-in uses the development email link
-and the application's approval and continue actions. Verify identity through
-a protected result. A redirect alone cannot establish authorisation. Check
+and the application's approval and continue actions. A fresh GET of the
+sign-in page must then redirect the signed-in browser. Verify the user's
+permissions separately through a protected result. Check
 both allowed and excluded records. Use `request("/orders/")` for a page or
 `endpoint` for JSON. Both return status and body, without following redirects.
+`request` preserves the exact response bytes, including line endings and
+surrounding whitespace. Decode explicitly for text. `endpoint` parses JSON
+and falls back to the original bytes for other responses.
 Use synthetic example.com accounts only. The generated setup account is
 admin@example.com. Keep regular checks on ordinary users.
 

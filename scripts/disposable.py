@@ -18,12 +18,13 @@ ROOT = Path.home() / ".local/share/moopa-verification"
 ORIGIN = "http://localhost"
 
 
-def command(*args, data=None):
+def command(*args, data=None, binary=False):
     # Neither command output nor stdin belongs in failure reports.
-    result = subprocess.run(args, text=True, input=data, capture_output=True)
+    result = subprocess.run(args, input=data.encode() if data is not None else None,
+                            capture_output=True)
     if result.returncode:
         raise RuntimeError(f"{args[0]} {args[1]} failed ({result.returncode})")
-    return result.stdout.strip()
+    return result.stdout if binary else result.stdout.decode().strip()
 
 
 def docker(*args, **kwargs):
@@ -87,24 +88,23 @@ class Run:
                       "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "verification",
                       data=statements)
 
-    def up(self, repo, database_image, subnet=None):
-        if not database_image or database_image.startswith("-"):
-            raise ValueError("Expected a local database image reference")
+    def up(self, repo, database_image, hub_image, subnet=None):
+        for ref in (database_image, hub_image):
+            if not ref or ref.startswith("-"):
+                raise ValueError("Expected a local image reference")
+        database_image, hub_image = (
+            docker("image", "inspect", "-f", "{{.Id}}", ref)
+            for ref in (database_image, hub_image)
+        )
         revision = command("git", "-C", repo, "rev-parse", "HEAD")
         framework = command("git", "-C", repo, "rev-parse", revision + ":code/moopa")
         self.path.mkdir(mode=0o700, parents=True)
         self._record("revision", revision)
-        snapshot(repo, revision, self.path, "code", "Dockerfile", "config/sql/moopa_init.sql")
+        snapshot(repo, revision, self.path, "code", "config/sql/moopa_init.sql")
         code = self.path / "code"
         snapshot(repo / "code/moopa", framework, code / "moopa")
         (code / "www/logs").mkdir(exist_ok=True)
         command("chmod", "-R", "a+rX", code)
-        image = re.search(r"^ARG RUSTCFML_RUNTIME_IMAGE=(\S+)$",
-                          (self.path / "Dockerfile").read_text(), re.M)
-        if not image:
-            raise ValueError("Missing RustCFML runtime image")
-        for ref in (database_image, image[1]):
-            docker("image", "inspect", "-f", "{{.Id}}", ref)
         options = ["--subnet", subnet] if subnet else []
         self._record("network", docker("network", "create", "--internal", "--label",
                                       LABEL + "=" + self.name, *options, self.name))
@@ -123,7 +123,7 @@ class Run:
         for script in ("config/sql/moopa_init.sql", "code/moopa/config/init/cloudflare.sql"):
             self.sql((self.path / script).read_text())
         key = secrets.token_hex(32)
-        self._start("hub", image[1], dict(
+        self._start("hub", hub_image, dict(
             APP_NAME="hub", APP_ENVIRONMENT="development", BASE_URL=ORIGIN,
             HUB_BASE_URL=ORIGIN, SYSADMIN_EMAIL="admin@example.com", DEPLOY_KEY=key,
             PROJECT_DSN_HOST=self.name + "-db", PROJECT_DSN_PORT="5432",
@@ -133,11 +133,12 @@ class Run:
             CLOUDFLARE_ASSETS_BASE_URL="https://assets.invalid",
             CLOUDFLARE_ASSETS_SIGNING_KEY_B64=base64.b64encode(secrets.token_bytes(32)).decode(),
         ), "-v", str(code) + ":/var/www/code:ro", "--tmpfs", "/var/www/code/www/logs:mode=1777")
+        docker("exec", self._container("hub"), "curl", "--version")
         self._initialise(key)
         print(revision, framework, "schema clean")
 
     def _initialise(self, key):
-        statements = self._preview(key)
+        statements = self._preview(key, initial=True)
         if "CREATE TABLE" not in statements or not statements.endswith(";"):
             raise RuntimeError("Expected initial schema SQL")
         self.sql("BEGIN;\n" + statements + "\nCOMMIT;")
@@ -145,17 +146,24 @@ class Run:
         if self._preview(key) != "NOTHING TO DEPLOY":
             raise RuntimeError("Schema still differs after initialisation")
 
-    def _preview(self, key):
+    def _preview(self, key, *, initial=False):
         # An unfinalised starter redirects the root before Moopa sees the request.
         path = "/setup/" if (self.path / "code/shared/lib/setup_gate.cfc").exists() else "/"
         for _ in range(40):
             try:
                 status, body = Session(self).request(path + "?deploy=" + key)
-                if status == 200:
-                    return body
             except RuntimeError:
-                pass
-            time.sleep(.25)
+                time.sleep(.25)
+                continue
+            if status == 200:
+                return body.decode().strip()
+            if initial and status == 500:
+                # RustCFML appends its error page after Moopa's last SQL separator.
+                sql, marker, _ = body.replace(b"\r\n", b"\n").partition(
+                    b";\n\n<html><body><h1>500 Internal Server Error</h1>")
+                if marker and sql.lstrip().startswith(b"CREATE TABLE "):
+                    return sql.decode().strip() + ";"
+            raise RuntimeError(f"Unexpected Hub schema response (HTTP {status})")
         raise RuntimeError("Hub schema preview unavailable")
 
     def down(self, remove=False):
@@ -204,16 +212,16 @@ class Session:
         raw = docker("exec", "-i", self.hub, "curl", "-q", "-sS", "--noproxy", "*",
                      "--max-time", "300", "--cookie", self.jar, "--cookie-jar", self.jar,
                      "-H", "Origin: " + ORIGIN, "-H", "Referer: " + ORIGIN + "/",
-                     "-w", "%{http_code}", "-K", "-", data="\n".join(config) + "\n")
+                     "-w", "%{http_code}", "-K", "-", data="\n".join(config) + "\n", binary=True)
         body, status = raw[:-3], raw[-3:]
-        return int(status), body.strip()
+        return int(status), body
 
     def endpoint(self, path, endpoint="load", obj=None):
         status, body = self.request(path + "?" + urlencode({"X-Endpoint": endpoint}),
                                     obj={} if obj is None else obj)
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return status, body
 
     def login(self, email):
@@ -227,7 +235,7 @@ class Session:
         if status not in (302, 303):
             raise RuntimeError("Sign-in did not start")
         _, page = self.request("/login/")
-        match = re.search(r'href="([^"]+)"[^>]*>open the emailed link', page)
+        match = re.search(r'href="([^"]+)"[^>]*>open the emailed link', page.decode())
         if not match:
             raise RuntimeError("Missing development link")
         token = parse_qs(urlsplit(unescape(match[1])).query)["t"][0]
@@ -237,6 +245,10 @@ class Session:
         status, _ = self.request("/login/", form=dict(action="continue"))
         if status not in (302, 303):
             raise RuntimeError("Continue failed")
+        # Anonymous requests render the waiting form here. An authenticated
+        # browser is redirected to the saved destination.
+        if self.request("/login/")[0] not in (302, 303):
+            raise RuntimeError("Hub did not establish a signed-in session")
         return self
 
 
@@ -245,13 +257,14 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["up", "down"])
     parser.add_argument("name")
     parser.add_argument("--database-image")
+    parser.add_argument("--hub-image")
     parser.add_argument("--subnet")
     parser.add_argument("--remove", action="store_true")
     args = parser.parse_args()
     run = Run(args.name)
     if args.action == "up":
-        if not args.database_image:
-            parser.error("Specify a local PostgreSQL 18 image with --database-image")
-        run.up(Path.cwd(), args.database_image, args.subnet)
+        if not args.database_image or not args.hub_image:
+            parser.error("Specify local images with --database-image and --hub-image")
+        run.up(Path.cwd(), args.database_image, args.hub_image, args.subnet)
     else:
         run.down(args.remove)
