@@ -106,12 +106,14 @@
         hint="Sign this browser out, ending its stay-signed-in device too, then go home.">
 
         <cfset application.lib.signin_device.forget() />
+        <!--- A new session id for this browser, and only then is the session cleared. A request still running in the
+              old session (a page's background fetch) saves its copy of the session when it ends, signed in. Saved
+              before the id changes, that copy moves to the new id and is cleared here; saved after, it goes to the
+              old id, which no browser holds. Don't clear it before as well: the engine skips saving a session it
+              has already saved the same, so the second clearing could be lost. --->
+        <cfset sessionRotate() />
         <cfset structDelete(session, "auth") />
         <cfset structDelete(session, "signin") />
-        <!--- A new session id for this browser. A request still running in the old session (a page's background
-              fetch) saves its copy of the session when it ends, signed in; it now saves to the old id, which no
-              browser holds, instead of signing this one back in. --->
-        <cfset sessionRotate() />
         <cflocation url="/" addtoken="false" />
     </cffunction>
 
