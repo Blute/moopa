@@ -41,6 +41,11 @@ the database asleep"): bots request them around the clock, and a HEAD request ru
   (falling back to `.env.example`) with a unique `COMPOSE_PROJECT_NAME` and free host ports. Its apps are then
   `https://<app>.localhost:<MOOPA_HTTPS_PORT>/`. Worktrees share the project's dev database. Browsers don't separate
   cookies by port: if two local runs on the same hostname sign each other out, use a separate browser profile for one.
+- **Every local run shares Docker's memory,** and when it runs out Docker kills a container (exit code 137). Run
+  `make down` before deleting a worktree: afterwards nothing in it can stop its containers.
+  `node code/moopa/scripts/local-stacks.mjs` lists the Compose projects running on the machine and marks those whose
+  folder is gone; `--stop-gone` stops those, keeping their containers and volumes. The list covers every project on the
+  machine, so an agent shows it to the user and asks before using `--stop-gone`.
 
 ---
 
