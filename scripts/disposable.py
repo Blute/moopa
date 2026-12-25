@@ -161,7 +161,9 @@ class Run:
                 # RustCFML appends its error page after Moopa's last SQL separator.
                 sql, marker, _ = body.replace(b"\r\n", b"\n").partition(
                     b";\n\n<html><body><h1>500 Internal Server Error</h1>")
-                if marker and sql.lstrip().startswith(b"CREATE TABLE "):
+                # schemaSync can change existing columns or indexes before
+                # creating missing tables. _initialise checks the whole preview.
+                if marker and sql.lstrip().startswith((b"ALTER TABLE ", b"DROP INDEX ", b"CREATE TABLE ")):
                     return sql.decode().strip() + ";"
             raise RuntimeError(f"Unexpected Hub schema response (HTTP {status})")
         raise RuntimeError("Hub schema preview unavailable")
