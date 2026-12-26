@@ -35,6 +35,25 @@ The page hides destructive statements until the sysadmin turns on **Show destruc
 
 The page refuses to render when a statement has no boolean `destructive`, naming the statement, rather than guessing which statements are safe.
 
+## Field CHECK review
+
+For existing columns, Schema reports missing or changed simple integer bounds
+(non-negative integer comparisons joined by AND, or BETWEEN) and IN lists of two
+or more simple quoted words (letters, digits, underscores and hyphens). It recognises
+PostgreSQL's equivalent range and array forms. It also flags multiple, unvalidated
+or unenforced checks for these declarations. A single-column database check with
+no field declaration is a review item, even when managed outside Moopa.
+
+Review items appear on the page and in the deploy preview as priority-zero SQL
+comments. Inspect the field and the database constraint before deciding whether to
+change either. Moopa never generates replacement or removal SQL for these checks.
+A comment remains until the discrepancy is resolved. Disposable startup requires a
+clean second preview, so review any outstanding comments there too.
+
+This comparison does not cover arbitrary expressions, multi-column constraints or
+checks on domains. A clean preview does not establish equivalence for those cases.
+New tables and columns still include the declared check in the initial SQL.
+
 ## Comparing expressions
 
 A column default or a generated column's expression is compared after both sides go through `normalizeExpression()`: Postgres stores an expression rewritten (casts and parentheses added, a function or column named by a keyword double-quoted, so `left(...)` comes back as `"left"(...)`, and `TRIM(x)` as `TRIM(BOTH FROM x)`), so casts, parentheses, double quotes and whitespace are removed from both, and `TRIM(BOTH FROM` reads as `TRIM(`. A generated column whose expression still differs is dropped and added back, because Postgres cannot alter one in place. An expression the page keeps proposing after it has been run is a difference this normalising misses: fix it here, with a check in `scripts/schema_sync_test/run.cfm`.
