@@ -178,13 +178,36 @@ class Run:
             if icons not in links:
                 raise RuntimeError("Missing configured icon stylesheet")
         else:
-            for part in ("fontawesome", "solid", "regular", "brands"):
-                if not any("/fontawesome-free-" in href and urlsplit(href).path.endswith("/" + part + ".min.css")
-                           for href in links):
-                    raise RuntimeError("Missing bundled icon stylesheet: " + part)
+            self._check_bundled_icons(links)
         if self._preview(key) != "NOTHING TO DEPLOY":
             raise RuntimeError("Schema still differs after setup")
         print("First run passed: setup, sign-in, Hub, System and icon stylesheet links")
+
+    def _check_bundled_icons(self, links):
+        # Anonymous static URLs hide filenames and rewrite relative font URLs.
+        # Compare the actual CSS with the pinned bundle, ignoring only font paths.
+        def stylesheet(css):
+            return re.sub(rb'url\([^)]*\.woff2"?\)', b'url(font)', css)
+
+        vendor = self.path / "code/moopa/static/vendor"
+        expected = {}
+        for part in ("fontawesome", "solid", "regular", "brands"):
+            files = list(vendor.glob(f"fontawesome-free-*/css/{part}.min.css"))
+            if len(files) != 1:
+                raise RuntimeError("Expected one pinned stylesheet for " + part)
+            expected[stylesheet(files[0].read_bytes())] = files[0].name
+        visitor = Session(self)
+        for href in links:
+            path = href.partition("?")[0]
+            if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+[0-9a-f]{16}\.css", path) and not re.fullmatch(
+                    r"/_moopa/static/vendor/fontawesome-free-[0-9.]+/css/[a-z]+\.min\.css", path):
+                continue
+            status, css = visitor.request(path)
+            if status == 200:
+                expected.pop(stylesheet(css), None)
+            if not expected:
+                return
+        raise RuntimeError("Missing bundled icon stylesheets: " + ", ".join(sorted(expected.values())))
 
     def _initialise(self, key):
         statements = self._preview(key, initial=True)

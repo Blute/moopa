@@ -49,7 +49,8 @@ python3 code/moopa/scripts/disposable.py first-run onboarding \
 This mode leaves the temporary database empty for Hub's own setup form. It checks the initial
 redirect, submits setup, checks anonymous access, signs in as the synthetic administrator and
 opens Hub and System → Theme. It compares the icon stylesheet links to the committed
-`moopa.json` and checks that the schema preview is clean. Use `up` for a finalised project.
+`moopa.json` and checks that the schema preview is clean. For bundled Free it also fetches the local CSS
+and compares it with the pinned files, allowing anonymous paths to rewrite font URLs. Use `up` for a finalised project.
 Both modes leave the run available for inspection. Neither uses a running application URL.
 
 This exercises development HTTP inside the container. To check delivery of a restricted kit,
