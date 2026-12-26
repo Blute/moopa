@@ -42,7 +42,7 @@ Moopa serves `static/` itself, answered before the session or database is touche
 
 The sidebar shows the app's menus, then, for a sysadmin, a dividing line and a System group with Moopa's pages from `sysadmin_nav.json` (never one of the app's navs). It opens by itself on a System page. A sysadmin's profile menu has Re-initialise. The System pages call the layout as `<cfmodule template="/moopa/tags/moopa_layout.cfm">`, so no project tag of the same name can stand in for it there.
 
-The sidebar is dark, so its icons are always solid: `application.lib.system.solidIcon()` turns any style (`fat`, `fal`, `far`, `fad`, sharp ...) into `fa-solid` and keeps brand icons as `fa-brands`. The System pages load Font Awesome Free, so a Pro-only icon name shows nothing there.
+The sidebar is dark, so its icons are always solid: `application.lib.system.solidIcon()` turns any style (`fat`, `fal`, `far`, `fad`, sharp ...) into `fa-solid` and keeps brand icons as `fa-brands`. System pages use the project's icon stylesheet. With bundled Free, choose names available in Free.
 
 `application.lib.system.navHtml(items, current)` renders nav items as the sidebar's rows, with those solid icons, the current route marked and the groups holding it open; `currentRoute()` gives the route to mark (this request's, or one passed in). `moopa_layout` renders its menus with them, and a project's own shell layout uses them inside its `moo-shell-nav` too, so its menus match:
 

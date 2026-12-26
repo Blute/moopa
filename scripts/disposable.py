@@ -88,7 +88,7 @@ class Run:
                       "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "verification",
                       data=statements)
 
-    def up(self, repo, database_image, hub_image, subnet=None):
+    def up(self, repo, database_image, hub_image, subnet=None, *, first_run=False):
         for ref in (database_image, hub_image):
             if not ref or ref.startswith("-"):
                 raise ValueError("Expected a local image reference")
@@ -103,6 +103,10 @@ class Run:
         snapshot(repo, revision, self.path, "code", "config/sql/moopa_init.sql")
         code = self.path / "code"
         snapshot(repo / "code/moopa", framework, code / "moopa")
+        if first_run:
+            if not (code / "shared/lib/setup_gate.cfc").is_file():
+                raise ValueError("First run requires setup scaffolding. Use up after finalising setup.")
+            manifest = json.loads(command("git", "-C", repo, "show", revision + ":moopa.json"))
         (code / "www/logs").mkdir(exist_ok=True)
         command("chmod", "-R", "a+rX", code)
         options = ["--subnet", subnet] if subnet else []
@@ -120,8 +124,9 @@ class Run:
                 time.sleep(.25)
         else:
             raise RuntimeError("Database did not become ready")
-        for script in ("config/sql/moopa_init.sql", "code/moopa/config/init/cloudflare.sql"):
-            self.sql((self.path / script).read_text())
+        if not first_run:
+            for script in ("config/sql/moopa_init.sql", "code/moopa/config/init/cloudflare.sql"):
+                self.sql((self.path / script).read_text())
         key = secrets.token_hex(32)
         self._start("hub", hub_image, dict(
             APP_NAME="hub", APP_ENVIRONMENT="development", BASE_URL=ORIGIN,
@@ -134,8 +139,75 @@ class Run:
             CLOUDFLARE_ASSETS_SIGNING_KEY_B64=base64.b64encode(secrets.token_bytes(32)).decode(),
         ), "-v", str(code) + ":/var/www/code:ro", "--tmpfs", "/var/www/code/www/logs:mode=1777")
         docker("exec", self._container("hub"), "curl", "--version")
-        self._initialise(key)
+        if first_run:
+            self._first_run(key, manifest.get("icons"))
+        else:
+            self._initialise(key)
         print(revision, framework, "schema clean")
+
+    def _first_run(self, key, icons):
+        visitor = Session(self)
+        for _ in range(40):
+            try:
+                status, _ = visitor.request("/")
+                break
+            except RuntimeError:
+                time.sleep(.25)
+        else:
+            raise RuntimeError("Hub did not start")
+        if status not in (302, 303) or visitor.redirect != "/setup/":
+            raise RuntimeError("Expected empty Hub to redirect to setup")
+        status, page = visitor.request("/setup/")
+        if status != 200 or b'value="init-db"' not in page:
+            raise RuntimeError("Missing setup form")
+        status, _ = visitor.request("/setup/", form=dict(action="init-db"))
+        if status not in (302, 303) or visitor.redirect != "/login/":
+            raise RuntimeError("Setup did not complete")
+        anonymous = Session(self)
+        if anonymous.request("/")[0] not in (302, 303) or anonymous.redirect != "/login/":
+            raise RuntimeError("Expected anonymous Hub to redirect to login")
+        admin = Session(self).login("admin@example.com")
+        if admin.request("/")[0] != 200:
+            raise RuntimeError("Signed-in Hub failed")
+        status, page = admin.request("/sysadmin/theme/")
+        if status != 200:
+            raise RuntimeError("System theme page failed")
+        links = [unescape(href) for href in re.findall(
+            r'<link rel="stylesheet" href="([^"]+)"', page.decode())]
+        if icons:
+            if icons not in links:
+                raise RuntimeError("Missing configured icon stylesheet")
+        else:
+            self._check_bundled_icons(links)
+        if self._preview(key) != "NOTHING TO DEPLOY":
+            raise RuntimeError("Schema still differs after setup")
+        print("First run passed: setup, sign-in, Hub, System and icon stylesheet links")
+
+    def _check_bundled_icons(self, links):
+        # Anonymous static URLs hide filenames and rewrite relative font URLs.
+        # Compare the actual CSS with the pinned bundle, ignoring only font paths.
+        def stylesheet(css):
+            return re.sub(rb'url\([^)]*\.woff2"?\)', b'url(font)', css)
+
+        vendor = self.path / "code/moopa/static/vendor"
+        expected = {}
+        for part in ("fontawesome", "solid", "regular", "brands"):
+            files = list(vendor.glob(f"fontawesome-free-*/css/{part}.min.css"))
+            if len(files) != 1:
+                raise RuntimeError("Expected one pinned stylesheet for " + part)
+            expected[stylesheet(files[0].read_bytes())] = files[0].name
+        visitor = Session(self)
+        for href in links:
+            path = href.partition("?")[0]
+            if not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+[0-9a-f]{16}\.css", path) and not re.fullmatch(
+                    r"/_moopa/static/vendor/fontawesome-free-[0-9.]+/css/[a-z]+\.min\.css", path):
+                continue
+            status, css = visitor.request(path)
+            if status == 200:
+                expected.pop(stylesheet(css), None)
+            if not expected:
+                return
+        raise RuntimeError("Missing bundled icon stylesheets: " + ", ".join(sorted(expected.values())))
 
     def _initialise(self, key):
         statements = self._preview(key, initial=True)
@@ -214,8 +286,10 @@ class Session:
         raw = docker("exec", "-i", self.hub, "curl", "-q", "-sS", "--noproxy", "*",
                      "--max-time", "300", "--cookie", self.jar, "--cookie-jar", self.jar,
                      "-H", "Origin: " + ORIGIN, "-H", "Referer: " + ORIGIN + "/",
-                     "-w", "%{http_code}", "-K", "-", data="\n".join(config) + "\n", binary=True)
-        body, status = raw[:-3], raw[-3:]
+                     "-w", "%{http_code}\\n%{redirect_url}", "-K", "-", data="\n".join(config) + "\n", binary=True)
+        response, _, redirect = raw.rpartition(b"\n")
+        self.redirect = urlsplit(redirect.decode()).path
+        body, status = response[:-3], response[-3:]
         return int(status), body
 
     def endpoint(self, path, endpoint="load", obj=None):
@@ -256,7 +330,7 @@ class Session:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["up", "down"])
+    parser.add_argument("action", choices=["up", "first-run", "down"])
     parser.add_argument("name")
     parser.add_argument("--database-image")
     parser.add_argument("--hub-image")
@@ -264,9 +338,9 @@ if __name__ == "__main__":
     parser.add_argument("--remove", action="store_true")
     args = parser.parse_args()
     run = Run(args.name)
-    if args.action == "up":
+    if args.action in ("up", "first-run"):
         if not args.database_image or not args.hub_image:
             parser.error("Specify local images with --database-image and --hub-image")
-        run.up(Path.cwd(), args.database_image, args.hub_image, args.subnet)
+        run.up(Path.cwd(), args.database_image, args.hub_image, args.subnet, first_run=args.action == "first-run")
     else:
         run.down(args.remove)
