@@ -42,8 +42,11 @@
                         AND dep.refobjsubid = a.attnum
                   ))
             ) OR EXISTS (
-                SELECT 1 FROM pg_constraint fk WHERE fk.contype = 'f'
-                  AND fk.confrelid = c.oid AND a.attnum = ANY(fk.confkey)
+                -- confkey omits INCLUDE columns. Dropping one also drops the referenced index.
+                SELECT 1 FROM pg_constraint fk
+                JOIN pg_index target ON target.indexrelid = fk.conindid
+                WHERE fk.contype = 'f' AND fk.confrelid = c.oid
+                  AND a.attnum = ANY(target.indkey)
             ) AS constrained,
             a.attname AS column_name,
             t.typname as data_type,
