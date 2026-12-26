@@ -12,6 +12,67 @@
         <cfreturn replaceNoCase(normalized, "TRIMBOTHFROM", "TRIM", "all") />
     </cffunction>
 
+    <cffunction name="fieldCheckReview" returntype="string" output="false"
+                hint="Review-only diagnostics for field checks. Match only simple bounds and literal lists where the PostgreSQL rewrite is predictable.">
+        <cfargument name="field" type="string" required="true" />
+        <cfargument name="definition" type="string" required="true" />
+        <cfargument name="checks" type="array" required="true" />
+
+        <cfset var expected = trim(arguments.definition) />
+        <cfif NOT len(expected)>
+            <cfreturn arrayLen(arguments.checks) ? "database check without a field declaration" : "" />
+        </cfif>
+        <cfif NOT reFind("^[a-z_][a-z0-9_]*$", arguments.field)>
+            <cfreturn "" />
+        </cfif>
+        <cfset var fieldName = arguments.field />
+        <cfset var bound = fieldName & "\s*(>=|<=|<>|=|>|<)\s*[0-9]+" />
+        <cfset var numericCheck = reFindNoCase("^" & bound & "(\s+AND\s+" & bound & ")*$", expected) />
+        <cfif reFindNoCase("^" & fieldName & "\s+BETWEEN\s+[0-9]+\s+AND\s+[0-9]+$", expected)>
+            <cfset var limits = reMatch("[0-9]+", removeChars(expected, 1, len(fieldName))) />
+            <cfset expected = fieldName & ">=" & limits[1] & " AND " & fieldName & "<=" & limits[2] />
+            <cfset numericCheck = true />
+        </cfif>
+        <cfset var listCheck = reFindNoCase("^" & fieldName & "\s+IN\s*\(\s*'[a-z0-9_-]+'(\s*,\s*'[a-z0-9_-]+')+\s*\)$", expected) />
+        <cfif NOT numericCheck AND NOT listCheck>
+            <!--- An arbitrary expression can reference other fields. Do not claim it is missing. --->
+            <cfreturn "" />
+        </cfif>
+        <cfif NOT arrayLen(arguments.checks)>
+            <cfreturn "missing in database" />
+        </cfif>
+        <cfif arrayLen(arguments.checks) GT 1>
+            <cfreturn "multiple database checks" />
+        </cfif>
+        <cfset var actual = arguments.checks[1] />
+        <cfif NOT actual.enforced OR NOT actual.validated>
+            <cfreturn "not enforced or not validated" />
+        </cfif>
+        <cfset var stored = actual.expression />
+        <cfif numericCheck>
+            <!--- Strip casts only from integer literals, never from the column itself. --->
+            <cfset stored = reReplace(stored, "\(([0-9]+)\)::(numeric|double precision|real)\b", "\1", "all") />
+            <cfif compareNoCase(reReplace(expected, "\s", "", "all"), reReplace(stored, "[()\s]", "", "all")) EQ 0>
+                <cfreturn "" />
+            </cfif>
+        <cfelse>
+            <!--- PostgreSQL rewrites IN to ANY (ARRAY[...]). Preserve case inside literals. --->
+            <cfset var literals = reMatch("'[^']*'", stored) />
+            <cfloop array="#literals#" item="local.literal">
+                <cfif NOT reFind("^'[a-zA-Z0-9_-]+'$", local.literal)>
+                    <cfreturn "definition differs from database" />
+                </cfif>
+            </cfloop>
+            <cfset stored = reReplace(stored, "::(character varying|text|bpchar)(\[\])?", "", "all") />
+            <cfset stored = reReplace(stored, "[()\s]", "", "all") />
+            <cfset expected = fieldName & "=ANYARRAY[" & arrayToList(reMatch("'[A-Za-z0-9_-]+'", expected)) & "]" />
+            <cfif compare(expected, stored) EQ 0>
+                <cfreturn "" />
+            </cfif>
+        </cfif>
+        <cfreturn "definition differs from database" />
+    </cffunction>
+
     <cffunction name="loadDatabaseSchema" returntype="struct" access="public" output="false" hint="Loads database schema metadata for all tables in the current schema in one pass.">
         <cfset var schema = { "tables": {} } />
         <cfset var tableName = "" />
@@ -49,6 +110,18 @@
                   AND a.attnum = ANY(target.indkey)
             ) AS constrained,
             a.attname AS column_name,
+            -- conkey identifies the column even for custom constraint names. Only compare
+            -- single-column checks. A table-level policy has no unambiguous field owner.
+            COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'name', ck.conname, 'expression', pg_get_expr(ck.conbin, ck.conrelid),
+                    'validated', ck.convalidated,
+                    'enforced', COALESCE((to_jsonb(ck)->>'conenforced')::boolean, true)
+                ) ORDER BY ck.conname)
+                FROM pg_constraint ck
+                WHERE ck.conrelid = c.oid AND ck.contype = 'c'
+                  AND ck.conkey = ARRAY[a.attnum]
+            ), '[]'::jsonb) AS field_checks,
             t.typname as data_type,
             CASE
                 WHEN t.typname IN ('varchar','bpchar') AND a.atttypmod > 4 THEN a.atttypmod - 4
@@ -338,6 +411,15 @@
             </cfif>
           <cfelse>
             <cfset column_in_db = found_column_in_db[1] />
+            <cfset local.checkReason = fieldCheckReview(field_name, code_field_schema.check ?: "", column_in_db.field_checks) />
+            <cfif len(local.checkReason)>
+                <!--- Keep catalogue text out of executable SQL and inline page scripts. --->
+                <cfset local.checkTitle = reReplace("Review CHECK #table_name#.#field_name#: #local.checkReason#", "[^a-zA-Z0-9_.: -]", "_", "all") />
+                <cfset arrayAppend(result, {
+                    "table_name": table_name, "priority": 0, "type": "REVIEW CHECK",
+                    "destructive": false, "title": local.checkTitle, "statement": "-- " & local.checkTitle
+                }) />
+            </cfif>
             <!--- Check for altered columns --->
             <cfset altered = false>
 

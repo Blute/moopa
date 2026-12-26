@@ -62,6 +62,21 @@
     differs("a different default", "'[""a""]'", "'[""a"", ""b""]'::jsonb");
     differs("a default where none is stored", "now()", "");
 
+    // PostgreSQL rewrites BETWEEN and IN. Do not hide changed limits or string literals.
+    bounds = [{ "expression": "((day2 >= 0) AND (day2 <= 10))", "validated": true, "enforced": true }];
+    check("same BETWEEN bounds", !len(sync.fieldCheckReview("day2", "day2 BETWEEN 0 AND 10", bounds)));
+    check("changed lower bound", len(sync.fieldCheckReview("day2", "day2 BETWEEN 1 AND 10", bounds)) GT 0);
+    bounds[1].expression = "((day2 >= (0)::numeric) AND (day2 <= (10)::numeric))";
+    check("numeric bounds retain their values", !len(sync.fieldCheckReview("day2", "day2 BETWEEN 0 AND 10", bounds))
+        AND len(sync.fieldCheckReview("day2", "day2 BETWEEN 1 AND 10", bounds)) GT 0);
+    choices = [{ "expression": "(kind = ANY (ARRAY['A'::text, 'B'::text]))", "validated": true, "enforced": true }];
+    check("same IN list", !len(sync.fieldCheckReview("kind", "kind IN ('A', 'B')", choices)));
+    choices[1].expression = "(kind = ANY (ARRAY['A'::bpchar, 'B'::bpchar]))";
+    check("fixed character IN list", !len(sync.fieldCheckReview("kind", "kind IN ('A', 'B')", choices)));
+    check("literal case matters", len(sync.fieldCheckReview("kind", "kind IN ('a', 'B')", choices)) GT 0);
+    choices[1].expression = "(kind = ANY (ARRAY['A '::text, 'B'::text]))";
+    check("literal whitespace matters", len(sync.fieldCheckReview("kind", "kind IN ('A', 'B')", choices)) GT 0);
+
     output = arrayToList(results, chr(10)) & chr(10) & chr(10) & (failures ? "#failures# of #arrayLen(results)# checks failed" : "All #arrayLen(results)# checks passed") & chr(10);
 </cfscript>
 </cfsilent><cfoutput>#output#</cfoutput><cfif failures><cfthrow message="#failures# schema sync checks failed" /></cfif>
