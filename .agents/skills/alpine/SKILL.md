@@ -45,8 +45,9 @@ async save() {
 ```
 
 A failed refresh after a successful write must not invite a second submission.
-If the project supports inline refusals, display them inside the dialog, suppress
-only duplicate feedback and keep authentication failures visible. For optimistic
+For a dialog that shows refusals inline, pass `handlesRefusals: true` to the default
+`req()` and bind `reqError(error)` as text in the catch path. Leave `toastOnError`
+enabled so network, server and sign-in failures still get normal feedback. For optimistic
 changes, restore the previous value on failure. Ignore stale search responses.
 
 ## Filters

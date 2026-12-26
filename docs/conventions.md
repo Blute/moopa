@@ -59,7 +59,7 @@ the database asleep"): bots request them around the clock, and a HEAD request ru
   `<cf_control>` or `<cf_table_controls>`.
 - **Use `req()`** for frontend-to-backend calls. A refusal is a 4xx answer marked `X-Refusal: true` with an
   `error`; a dialog that shows it passes `req({ …, handlesRefusals: true })` so `req()` doesn't also toast it
-  (`moopa-routes`, Refusals).
+  (see the `moopa-routes` skill). Display `reqError(error)` as text in the dialog.
 - **Use `<cfqueryparam>`** for every SQL parameter.
 - **Use Moopa's classes and tokens** (Moopa's `docs/design.md`) for every page; the project's look is token overrides in `code/www/_static/theme.css`. No colour literals or utility classes in routes.
 - **Use Font Awesome `<i>` elements** for icons (the `icons` skill) — not Iconify, Lucide, or legacy `<cf_icon>`.
@@ -255,10 +255,19 @@ The project's dev database is outside it (Running locally, above).
 
 ### What to verify and what to keep
 
-Verify every meaningful change. Start with the outcome the user or domain rules require. Run relevant existing
-checks and use disposable scripts or manual checks for the rest. For a risky change, try a case that challenges
-the implementation's assumptions. For example, check that a second organisation cannot read the first one's
-record even if the route metadata would allow it. Metadata alone can only tell you whether the code agrees with it.
+Derive the expected outcome from the user's requirements or domain rules, independently of the implementation.
+Identify the most consequential ways the change could fail, usually one to three.
+Run relevant existing checks first. Use a disposable check or a manual interaction for each remaining risk.
+For changed browser behaviour, exercise the interaction in a real browser when authorised. Checking for a
+button in HTML alone cannot tell you whether clicking it works. If browser use is unavailable or unauthorised,
+report which interactions remain unverified.
+
+For example, try reading another organisation's record through the application. For a refused write, check
+what must remain unchanged, including effects of earlier calls. Add a concurrency or forced-failure scenario
+only when the change introduces a risk or could break an existing guarantee that the checks leave uncovered.
+
+Stop when the normal path and identified risks have credible evidence. Avoid repeating the same proof at
+several layers. Investigate unexpected results and report any blocked checks. A blocked check cannot pass.
 
 **Default to no new permanent test.** Keep one when a consequential mistake is easy to miss, a later change
 could plausibly reintroduce it, and the test can express the lasting rule through observable behaviour. Prefer

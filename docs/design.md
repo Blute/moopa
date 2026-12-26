@@ -5,7 +5,7 @@ Every Moopa page, the System pages and a project's own, shares one design: one h
 | File | What it is |
 |---|---|
 | `static/moopa.css` | Tokens, then primitives and components, then the shell (sidebar, profile menu, mobile drawer) |
-| `static/moopa.js` | `req()`, `window.toast()`, `loadFilters`/`saveFilters`/`clearFilters`, `getInitials`, `prettyDate`, the shell's behaviour, and the components: Alpine behaviour for inline form markup (the `moopa-components` skill) |
+| `static/moopa.js` | `req()`, `reqError(error)`, `window.toast()`, `loadFilters`/`saveFilters`/`clearFilters`, `getInitials`, `prettyDate`, the shell's behaviour, and the components: Alpine behaviour for inline form markup (the `moopa-components` skill) |
 | `static/vendor/alpine-3.17.5/` | Alpine and its focus plugin |
 | `static/vendor/fontawesome-free-7.3.1/` | Font Awesome Free: solid, regular and brands |
 | `tags/moopa_layout.cfm` | The page shell that loads all of the above |
