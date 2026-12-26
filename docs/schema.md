@@ -42,3 +42,15 @@ A column default or a generated column's expression is compared after both sides
 ## Upgrading an existing app
 
 `schemaSync` used to be each project's own Hub library (`code/apps/hub/lib/schemaSync.cfc`). It is Moopa's now, so **delete the project's copy** when moving to this Moopa: two libraries of one name stop the app starting (`Duplicate library 'schemaSync'`). Nothing that calls `application.lib.schemaSync` changes.
+
+## Constraint-owned indexes and review notices
+
+PostgreSQL owns the indexes backing primary, unique and exclusion constraints. Schema
+leaves them alone. A foreign key can also reference an ordinary unique index. Schema
+still compares that index, but refuses to drop it while the reference exists.
+
+When a declared index name collides with a constraint-owned index, or rebuilding a
+generated column would affect a constraint, review the dependency first. The page and
+deploy preview show a priority-zero SQL comment and withhold statements for that table.
+Resolve the conflict and preview again before using the rest of the script. A review
+comment applies no changes. Changing the framework requires no database migration.
