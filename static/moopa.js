@@ -149,13 +149,14 @@ async function req({ method, route, endpoint, x_signed_route, x_signature, q, ex
     let message = response.statusText;
     let loginRoute = null;
     if (contentType.includes('application/json')) {
-      const errorBody = await response.json();
-      message = errorBody.error || errorBody.message || response.statusText;
-      loginRoute = errorBody.login_route || null;
+      // Preserve the HTTP status even if the error body is empty, malformed or null.
+      const errorBody = await response.json().catch(() => null);
+      message = errorBody?.error || errorBody?.message || response.statusText;
+      if (typeof errorBody?.login_route === 'string') loginRoute = errorBody.login_route.trim() || null;
       // A later server failure can retain the header. Authentication still needs a redirect.
       refusalForCaller = handlesRefusals && response.status >= 400 && response.status < 500
         && response.status !== 401 && response.headers.get('X-Refusal') === 'true'
-        && typeof errorBody.error === 'string' && errorBody.error.trim() !== '';
+        && typeof errorBody?.error === 'string' && errorBody.error.trim() !== '';
     }
     throw new Error(JSON.stringify({ status: response.status, message: message || 'An unexpected error occurred', login_route: loginRoute }));
   } catch (error) {

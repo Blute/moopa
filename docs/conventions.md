@@ -262,7 +262,7 @@ button in HTML alone cannot tell you whether clicking it works.
 
 For example, try reading another organisation's record through the application. For a refused write, check
 what must remain unchanged, including effects of earlier calls. Add a concurrency or forced-failure scenario
-only when the change introduces a specific risk that existing checks leave uncovered.
+only when the change introduces a risk or could break an existing guarantee that the checks leave uncovered.
 
 Stop when the normal path and identified risks have credible evidence. Avoid repeating the same proof at
 several layers. Investigate unexpected results and report any blocked checks. A blocked check cannot pass.
