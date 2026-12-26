@@ -1,2 +1,5 @@
 
 .agents/skills/.DS_Store
+
+# Local Python verification scripts
+__pycache__/
