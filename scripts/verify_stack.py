@@ -10,6 +10,7 @@ from http.cookiejar import DefaultCookiePolicy, LWPCookieJar
 import ipaddress
 import json
 import os
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -18,7 +19,7 @@ import socket
 import subprocess
 import sys
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import Request
 
 from disposable import LABEL, ROOT, Run, Session, command, docker, hub_env
@@ -29,7 +30,6 @@ DATABASE_IMAGE = "postgres:18"
 KEYS = ("gateway", "hub", "db")
 # A stack made by another revision of this file is rebuilt, never guessed at.
 TOOL = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-SECRET_FILES = {".env", "production.env", "secrets.env"}
 ENGINE_UID = 65532
 BODY_LIMIT, ROW_LIMIT, VALUE_LIMIT = 4000, 40, 80
 # What an edit needs before the next request can see it, from least to most.
@@ -38,9 +38,22 @@ DEFAULTS = {
     "database_image": DATABASE_IMAGE, "fixture": None, "fixture_setting": None, "apps": ["hub"],
     "cast": {"admin": {"app": "hub", "email": "admin@example.com"}},
 }
-# Columns that hold credentials or a session, even synthetic ones, stay out of printed rows.
-HIDDEN = re.compile(r"token|secret|password|cookie|device_id|signing_key|(^|_)(auth|session_scope|"
-                    r"cgi_scope|request_scope|form_scope)$")
+# Names that hold credentials or a session. Their values, even synthetic ones, are never printed.
+CREDENTIAL = (r"token|secret(?!ar)|passw(?:or)?d|passphrase|cookie|credential|device_?id|cfid|"
+              r"(?:api|private|access|signing|deploy|init)[_-]?key")
+HIDDEN = re.compile(CREDENTIAL + r"|(^|_)(auth|authorization|otp|(session|cgi|request|form)_scope)$", re.I)
+CREDENTIAL_TEXT = [(re.compile(pattern, re.I | re.S), shown) for pattern, shown in (
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", "[hidden]"),
+    (r"\beyJ[\w-]+\.[\w-]+\.[\w-]*", "[hidden]"),
+    (r"\b(bearer\s+)[\w.~+/=-]{8,}", r"\1[hidden]"),
+    (r"(\b(?:set-)?cookie|\bauthorization)(\s*:\s*)[^\r\n]+", r"\1\2[hidden]"),
+    (r"(://)[^/\s:@]+:[^/\s@]+@", r"\1[hidden]@"),
+    (r"([?&](?:amp;)?(?:t|key|sig|signature|deploy|[\w-]*(?:" + CREDENTIAL + r")[\w-]*)=)[^&\"'\s<>]+", r"\1[hidden]"),
+    # name=value, name: value and "name": "value", but not a parser's "unexpected token: x"
+    (r"((?<!unexpected )\b[\w.-]*(?:" + CREDENTIAL + r")[\w.-]*\\*[\"']?\s*[:=]\s*)"
+     r"(?!\[hidden\])(?:\\+\"[^\"]*\"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;&<>{}\[\]]+)", r"\1[hidden]"),
+)]
+FIELD = re.compile(r"<(?:input|meta|button|option)\b[^>]*>", re.I)
 
 JOURNAL = """
 CREATE SCHEMA moopa_verify;
@@ -70,9 +83,10 @@ BEGIN
         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition
           AND c.relname NOT IN ('cf_session_data_rcfml', 'spatial_ref_sys', 'moo_signin_request')
     LOOP
-        EXECUTE format('CREATE TRIGGER moopa_verify_rows AFTER INSERT OR UPDATE OR DELETE ON %s
+        -- Triggers fire in order of name: before a project's own, whose changes to the same row then follow this one.
+        EXECUTE format('CREATE TRIGGER "0_moopa_verify_rows" AFTER INSERT OR UPDATE OR DELETE ON %s
             FOR EACH ROW EXECUTE FUNCTION moopa_verify.record(%s)', t.name, coalesce(t.pk, ''));
-        EXECUTE format('CREATE TRIGGER moopa_verify_truncate AFTER TRUNCATE ON %s
+        EXECUTE format('CREATE TRIGGER "0_moopa_verify_truncate" AFTER TRUNCATE ON %s
             FOR EACH STATEMENT EXECUTE FUNCTION moopa_verify.record()', t.name);
     END LOOP;
 END $$;
@@ -186,6 +200,56 @@ def read_settings(worktree):
     return settings
 
 
+def is_environment_file(name):
+    name = name.lower()
+    return ((name in (".env", ".envrc") or name.startswith(".env.") or name.endswith(".env"))
+            and not re.search(r"\.(example|sample|template|dist)\b", name))
+
+
+def read_ignore(worktree):
+    """The build's ignore rules as [(excludes, pattern)]. A Dockerfile's own ignore file replaces the usual one."""
+    file = next((file for file in (worktree / "Dockerfile.dockerignore", worktree / ".dockerignore")
+                 if file.exists()), None)
+    rules = []
+    for line in file.read_text(encoding="utf-8-sig").splitlines() if file else []:
+        text = "" if line.startswith("#") else line.strip()
+        excludes = not text.startswith("!")
+        text = posixpath.normpath(text.lstrip("!").strip() or ".").lstrip("/")
+        if text in ("", "."):
+            continue
+        pattern = ""
+        for part in re.findall(r"\*\*/?|\\.|\[[^\]]*\]|.", text):
+            pattern += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(part) or (
+                part if part[0] == "[" and len(part) > 2 else re.escape(part[-1]))
+        rules.append((excludes, re.compile(pattern + r"(?:/.*)?", re.S)))
+    return rules
+
+
+def check_context(worktree):
+    """Refuse to build while Docker would be sent an environment file, wherever it is."""
+    rules = read_ignore(worktree)
+
+    def ignored(path):
+        return next((excludes for excludes, pattern in reversed(rules) if pattern.fullmatch(path)), False)
+
+    prune = all(excludes for excludes, _ in rules)
+    for folder, folders, names in os.walk(worktree):
+        here = Path(folder).relative_to(worktree)
+        folders[:] = [name for name in folders if name != ".git" and not (prune and ignored((here / name).as_posix()))]
+        for name in names:
+            path = (here / name).as_posix()
+            if is_environment_file(name) and not ignored(path):
+                raise Problem(f"Refusing to build: Docker would be sent {path}. Add **/.env* to "
+                              + ("Dockerfile.dockerignore, which replaces .dockerignore."
+                                 if (worktree / "Dockerfile.dockerignore").exists() else ".dockerignore."))
+
+
+def check_link(path, inside, why):
+    target = Path(os.path.realpath(path))
+    if os.path.isabs(os.readlink(path)) or not target.exists() or not target.is_relative_to(inside):
+        raise Problem(f"{path} is a link that is broken, absolute or leads outside {inside}. {why}")
+
+
 def needs(path, existed, exists):
     """What a changed file (a path from the project root) needs before the next request."""
     name = PurePosixPath(path)
@@ -199,6 +263,17 @@ def needs(path, existed, exists):
             return RESEED
         return RESEED if "routes" in folders and not (existed and exists) else INIT
     return INIT if name.suffix == ".json" and "_static" not in folders else NOTHING
+
+
+def reason(paths):
+    """Why the database is rebuilt, by the kind of file that changed."""
+    kinds = {}
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        kinds.setdefault("SQL" if path.endswith(".sql") else "table definitions" if any(
+            part.startswith("tables") for part in parts) else "routes added or removed", []).append(path)
+    return "; ".join(f"{kind}: {', '.join(names[:3])}" + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+                     for kind, names in kinds.items())
 
 
 def available_subnets():
@@ -230,6 +305,14 @@ def locked(worktree):
 # ---------------------------------------------------------------------------- requests
 
 
+def read_jar(path):
+    """Cookies as a browser would send them: it treats http://*.localhost as trustworthy, Secure ones included."""
+    jar = LWPCookieJar(str(path) if path else None, policy=DefaultCookiePolicy(secure_protocols=("http", "https")))
+    if path and path.exists():
+        jar.load(ignore_discard=True, ignore_expires=True)
+    return jar
+
+
 class Visitor(Session):
     """A Session that talks to one app through the stack's gateway, as a browser on this machine would."""
 
@@ -237,11 +320,7 @@ class Visitor(Session):
         self.port = stack.state["port"]
         self.host = f"{app}.localhost:{self.port}"
         self.origin = "http://" + self.host
-        # Browsers treat http://*.localhost as trustworthy and send it Secure cookies.
-        self.cookies = LWPCookieJar(str(jar) if jar else None,
-                                    policy=DefaultCookiePolicy(secure_protocols=("http", "https")))
-        if jar and jar.exists():
-            self.cookies.load(ignore_discard=True, ignore_expires=True)
+        self.cookies = read_jar(jar)
         self.started, self.timeout = False, timeout
         self.headers = Message()
 
@@ -268,8 +347,9 @@ class Visitor(Session):
             headers["Cookie"] = exchange.get_header("Cookie")
         # Not every resolver knows *.localhost, so the connection names the address itself.
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
+        self.method = "GET" if data is None else "POST"
         try:
-            connection.request("GET" if data is None else "POST", path,
+            connection.request(self.method, path,
                                None if data is None else data.encode(), headers)
             response = connection.getresponse()
             body = response.read()
@@ -316,9 +396,10 @@ class Stack(Run):
 
     def _network(self):
         if "network" not in self.ids:
-            network, _, identity = docker("network", "inspect", "-f", '{{.Id}} {{.Internal}} {{index .Labels "'
-                                          + LABEL + '"}}', self.name).partition(" ")
-            if identity != "true " + self.name:
+            network, _, identity = docker(
+                "network", "inspect", "-f", f'{{{{.Id}}}} {{{{.Internal}}}} {{{{index .Labels "{LABEL}"}}}} '
+                f'{{{{index .Labels "{WORKTREE}"}}}}', self.name).partition(" ")
+            if identity != f"true {self.name} {self.worktree}":
                 raise Problem(f"Docker's network {self.name} isn't this stack's. Inspect it before going on.")
             self.ids["network"] = network
         return self.ids["network"]
@@ -335,8 +416,32 @@ class Stack(Run):
         allowed = {quiet(self._network) or ""}
         if key == "gateway":
             allowed.add(docker("network", "inspect", "-f", "{{.Id}}", "bridge"))
-        if found["Config"]["Labels"].get(LABEL) != self.name or not attached - {""} <= allowed:
+        labels = found["Config"]["Labels"]
+        if (labels.get(LABEL), labels.get(WORKTREE)) != (self.name, str(self.worktree)) or (
+                not attached - {""} <= allowed):
             raise Problem(f"The container {self.name}-{key} isn't this stack's. Inspect it before going on.")
+
+    def check_owner(self):
+        """Refuse, before anything is changed, when something else has this stack's names or folder."""
+        quiet(self._network)
+        for key in KEYS:
+            quiet(self._container, key)
+        label = quiet(docker, "image", "inspect", "-f", f'{{{{index .Config.Labels "{LABEL}"}}}}', self.tag)
+        if label not in (None, self.name):
+            raise Problem(f"The image {self.tag} isn't this stack's. Inspect it before going on.")
+        self.check_folder()
+
+    def check_folder(self):
+        if not os.path.lexists(self.path):
+            return
+        owner = None
+        if self.path.is_dir() and not self.path.is_symlink():
+            with suppress(OSError, ValueError):
+                owner = json.loads((self.path / "state.json").read_text()).get("worktree")
+            if not set(os.listdir(self.path)) - {"state.new"}:  # Interrupted before it was first saved.
+                owner = str(self.worktree)
+        if owner != str(self.worktree):
+            raise Problem(f"{self.path} isn't this stack's. Inspect it before going on.")
 
     def running(self):
         try:
@@ -394,10 +499,11 @@ class Stack(Run):
             for name in names + folders:
                 path = here / name
                 info = path.lstat()
-                if name in SECRET_FILES:
+                if is_environment_file(name):
                     raise Problem(f"Refusing to mount {path.relative_to(self.worktree)}: "
                                   "move environment files out of ./code.")
                 if path.is_symlink():
+                    check_link(path, self.code, "The engine sees only ./code.")
                     continue
                 public = 0o005 if name in folders else 0o004
                 if not os.access(path, os.R_OK) or everyone and info.st_mode & public != public:
@@ -411,6 +517,8 @@ class Stack(Run):
                     files[str(path.relative_to(self.worktree))] = path
         for path in [*(self.worktree / "config/sql").rglob("*.sql"),
                      *([self.worktree / self.settings["fixture"]] if self.settings["fixture"] else [])]:
+            if path.is_symlink():
+                check_link(path, self.worktree, "Only the project's own SQL is run.")
             files[str(path.relative_to(self.worktree))] = path
         result = {}
         for name, path in files.items():
@@ -421,35 +529,51 @@ class Stack(Run):
                 *stamp, hashlib.sha256(path.read_bytes()).hexdigest()]
         return result
 
-    def sync(self):
-        """Bring the running stack in line with the working tree, doing no more than the edits need."""
+    def configure(self):
+        """Read the project's settings, which can't change what only verify up can change."""
         self.settings = read_settings(self.worktree)
         self.settings, had = self.wanted(), self.state["settings"]
         if any(self.settings[key] != had[key] for key in ("apps", "database_image")):
             raise Problem("config/verification.json changed the apps or the database image. Run verify up.")
+        return had
+
+    def refresh(self, level):
+        """Restart or re-initialise every app. Until all of them have, the next command does it again, even if
+        the edit that asked for it is taken back: some apps may be running it."""
+        self.save_state(pending=level)
+        if level == RESTART:
+            self.restart()
+        self.start_apps(reload=level == INIT)
+        self.save_state(pending=NOTHING)
+
+    def sync(self):
+        """Bring the running stack in line with the working tree, doing no more than the edits need."""
+        had = self.configure()
         files, before = self.scan(), self.state["files"]
         changed = [name for name in sorted(files.keys() | before.keys())
                    if files.get(name, [0])[-1] != before.get(name, [0])[-1]]
         level = max([needs(name, name in before, name in files) for name in changed], default=NOTHING)
+        if level != NOTHING:
+            self.save_state(edited=True)
+        level = max(level, self.state["pending"])
         if self.settings != had or self.state["phase"] == "seeding":
             level = RESEED
         if changed:
             time.sleep(.05)  # The engine's development mode can miss a file written an instant ago.
         if level == RESEED:
-            why = ", ".join([name for name in changed if needs(name, name in before, name in files) == RESEED][:3])
+            why = reason([name for name in changed if needs(name, name in before, name in files) == RESEED])
             if self.state["phase"] == "seeding":
                 why = "no finished seed"
             print(f"Reseeding the verification database: {why or 'config/verification.json'}", flush=True)
             self.reseed(files)
         else:
-            if level == RESTART:
-                self.restart()
             if self.state["phase"] == "restoring":
-                self.save_state(edited=self.state["edited"] or level != NOTHING)
+                self.save_state(pending=level)
+                if level == RESTART:
+                    self.restart()
                 self.reset()
             elif level != NOTHING:
-                self.save_state(edited=True)
-                self.start_apps(reload=level == INIT)
+                self.refresh(level)
                 print("Re-initialised " + ", ".join(self.settings["apps"]), flush=True)
             self.save_state(files=files)
         return level == RESEED
@@ -477,9 +601,21 @@ class Stack(Run):
     def log(self, tail):
         result = subprocess.run(["docker", "logs", "--tail", str(tail), self._container("hub")],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        text = result.stdout.decode(errors="replace")
-        for name in ("PROJECT_DSN_PASSWORD", "DEPLOY_KEY", "CLOUDFLARE_ASSETS_SIGNING_KEY_B64"):
-            text = text.replace(self.state["env"][name], "[hidden]")
+        return self.hide(result.stdout.decode(errors="replace"))
+
+    def hide(self, text):
+        """Text without anything that is, or is named as, a credential."""
+        return hide_credentials(self.hide_own(text))
+
+    def hide_own(self, text):
+        """Text without this stack's own keys and session cookies, wherever they turn up."""
+        known = [self.state["env"][name] for name in (
+            "PROJECT_DSN_PASSWORD", "DEPLOY_KEY", "CLOUDFLARE_ASSETS_SIGNING_KEY_B64")]
+        for jar in (self.path / "cookies").glob("*"):
+            known += [cookie.value for cookie in read_jar(jar)]
+        for value in known:
+            if value and len(value) >= 16:
+                text = text.replace(value, "[hidden]")
         return text
 
     def last_error(self):
@@ -547,7 +683,7 @@ class Stack(Run):
         shutil.rmtree(self.path / "seed-cookies", ignore_errors=True)
         shutil.copytree(self.path / "cookies", self.path / "seed-cookies")
         self.start_apps()
-        self.save_state(phase="ready", files=files, edited=False, settings=self.settings)
+        self.save_state(phase="ready", files=files, edited=False, pending=NOTHING, settings=self.settings)
 
     def reset(self):
         self.save_state(phase="restoring")
@@ -555,8 +691,8 @@ class Stack(Run):
         shutil.rmtree(self.path / "cookies", ignore_errors=True)
         shutil.copytree(self.path / "seed-cookies", self.path / "cookies")
         # Routes and endpoints registered since the seed was made aren't in it: the apps register them again.
-        self.start_apps(reload=self.state["edited"])
-        self.save_state(phase="ready")
+        self.start_apps(reload=self.state["edited"] or self.state["pending"] != NOTHING)
+        self.save_state(phase="ready", pending=NOTHING)
 
     # -------------------------------------------------------------- people
 
@@ -581,8 +717,14 @@ class Stack(Run):
     # -------------------------------------------------------------- containers
 
     def build(self, fresh):
+        # The local engine's own builder. It alone knows Dockerfile.dockerignore, and there is no fallback.
+        builder = quiet(docker, "buildx", "inspect", os.environ["BUILDX_BUILDER"]) or ""
+        if not re.search(r"^Driver:\s+docker$", builder, re.M):
+            raise Problem("Docker's own local builder isn't available. verify needs Docker Buildx and builds nowhere else.")
+        check_context(self.worktree)
         print("Building the project's image", flush=True)
-        result = subprocess.run(["docker", "build", "--tag", self.tag, "--label", LABEL + "=" + self.name,
+        result = subprocess.run(["docker", "build", "--file", str(self.worktree / "Dockerfile"),
+                                 "--tag", self.tag, "--label", LABEL + "=" + self.name,
                                  *(["--no-cache"] if fresh else []), str(self.worktree)], capture_output=True)
         if result.returncode:
             raise Problem("docker build failed:\n" + "\n".join(
@@ -616,7 +758,8 @@ class Stack(Run):
                                               "exec caddy run --config /tmp/gateway.json"])
                 return self.save_state(port=port)
             except RuntimeError:  # Something else took the port first.
-                quiet(docker, "rm", "-fv", f"{self.name}-gateway")
+                if quiet(self._container, "gateway"):
+                    docker("rm", "-fv", self.ids.pop("gateway"))
         raise Problem("The gateway didn't start.")
 
     def start_hub(self, image):
@@ -645,6 +788,7 @@ class Stack(Run):
 
     def up(self, *, rebuild, empty, subnet):
         self.settings = read_settings(self.worktree)
+        self.check_owner()
         for image in (self.settings["database_image"], GATEWAY_IMAGE):
             if quiet(docker, "image", "inspect", "-f", "{{.Id}}", image) is None:
                 if image not in (DATABASE_IMAGE, GATEWAY_IMAGE):  # Its name may only mean something on this machine.
@@ -670,19 +814,18 @@ class Stack(Run):
             if empty != self.state["empty"]:
                 self.save_state(empty=empty, phase="seeding")
             if image != old or user != self.state["user"]:
+                self.save_state(pending=max(INIT, self.state["pending"]))
                 docker("rm", "-fv", self._container("hub"))
                 del self.ids["hub"]
                 self.start_hub(image)
                 self.wait()
-                if not self.sync():
-                    self.start_apps()
-            else:
-                self.sync()
+            self.sync()
         else:
             user = self.state["user"]
             self.remove()
             password, key = secrets.token_hex(32), secrets.token_hex(32)
-            self.save_state(worktree=str(self.worktree), user=user, empty=empty, settings=self.settings)
+            self.save_state(worktree=str(self.worktree), user=user, empty=empty, settings=self.settings,
+                            pending=NOTHING)
             self.create_network(subnet)
             self.start_gateway()
             address = "http://{}.localhost:" + str(self.state["port"])
@@ -710,6 +853,7 @@ class Stack(Run):
 
     def owned(self):
         """This stack's containers, after checking that nothing else is labelled or attached as part of it."""
+        self.check_folder()
         ids = docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={self.name}").split()
         found = {c["Name"].lstrip("/"): c for c in json.loads(docker("container", "inspect", *ids))} if ids else {}
         ours = {}
@@ -734,7 +878,7 @@ class Stack(Run):
             docker("rm", "-fv", cid)
         if quiet(self._network):
             docker("network", "rm", self._network())
-        if self.path.is_dir() and not self.path.is_symlink():
+        if self.path.is_dir():  # check_folder() has seen that it is this stack's, and no link.
             shutil.rmtree(self.path)
         self.ids, self.state = {}, {}
 
@@ -776,7 +920,6 @@ class Stack(Run):
         visitor = self.visitor(actor, app)
         if endpoint:
             path += ("&" if "?" in path else "?") + urlencode({"X-Endpoint": endpoint})
-            obj = {} if obj is None and form is None else obj
         since = int(self.psql("SELECT coalesce(max(id), 0) FROM moopa_verify.change_log"))
         started = time.monotonic()
         status, body = visitor.request(path, form=form, obj=obj)
@@ -793,21 +936,28 @@ class Stack(Run):
                     break
                 time.sleep(.05)
                 changes = self.journal(since)
-        self.report(visitor, actor, app, status, body, elapsed)
+        self.report(visitor, actor, app, path, status, body, elapsed)
         if status == 500:
-            print(f"error: {failure['message']}\n  at {failure['line']}" if failure and failure["message"]
+            print(self.hide(f"error: {failure['message']}\n  at {failure['line']}") if failure and failure["message"]
                   else "The engine's last logged error: " + self.last_error())
+        signed_out = actor != "anon" and is_login(visitor.redirect, status) and not is_login(path)
+        if signed_out:
+            print(f"NOT CHECKED as {actor}: the app asked them to sign in, so their session has ended. "
+                  "verify reset puts it back.")
         if diff:
-            print_changes(changes)
-        return 1 if status >= 500 else 0
+            print(self.hide_own(describe_changes(changes)))
+        return 1 if status >= 500 or signed_out else 0
 
-    def report(self, visitor, actor, app, status, body, elapsed):
+    def report(self, visitor, actor, app, path, status, body, elapsed):
         kind = visitor.headers.get("Content-Type", "").partition(";")[0]
-        print(f"{actor} on {app}: HTTP {status} {kind} ({elapsed * 1000:.0f} ms)")
+        # Moopa runs the endpoint a request names, or else the one named after its method.
+        endpoint = parse_qs(urlsplit(path).query).get("X-Endpoint", [visitor.method.lower()])[0]
+        print(f"{actor} on {app}: {visitor.method} {self.hide(path.partition('?')[0])}, endpoint {endpoint}: "
+              f"HTTP {status} {kind} ({elapsed * 1000:.0f} ms)")
         if visitor.headers.get("X-Refusal"):
-            print("X-Refusal: " + visitor.headers["X-Refusal"])
+            print("X-Refusal: " + self.hide(visitor.headers["X-Refusal"]))
         if visitor.location:
-            print("Location: " + hide_tokens(visitor.location))
+            print("Location: " + self.hide(visitor.location))
         if not body.strip():
             return print("(empty body)")
         folder = self.path / "bodies"
@@ -825,63 +975,129 @@ class Stack(Run):
             if kind == "text/html":  # The head is stylesheets and scripts.
                 text = text[max(text.find("<main"), text.find("<body") if "<main" not in text else 0, 0):]
             text = re.sub(r"[ \t]*\n\s*", "\n", text).strip()
-            text = hide_tokens(text)
+            try:
+                text = self.hide_own(compact(mask(json.loads(text))))
+            except ValueError:
+                text = self.hide(text)
             print(text[:BODY_LIMIT] + (" [...]" if len(text) > BODY_LIMIT else ""))
         print(f"body: {file} ({len(body)} bytes)")
 
 
-def hide_tokens(text):
-    return re.sub(r"([?&](?:amp;)?(?:t|token|key|sig|signature)=)[^&\"'\s]+", r"\1[hidden]", text)
+def is_login(path, status=None):
+    return status == 401 or path.partition("?")[0].rstrip("/") == "/login"
+
+
+def hide_credentials(text):
+    for pattern, shown in CREDENTIAL_TEXT:
+        text = pattern.sub(shown, text)
+
+    def field(match):  # A form field or meta tag whose name says what its value is
+        tag = match[0]
+        name = re.search(r"\b(?:name|id)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
+        return re.sub(r"(\b(?:value|content)\s*=\s*)(\"[^\"]*\"|'[^']*'|[^\s>]+)", r"\1[hidden]", tag, flags=re.I) if (
+            name and HIDDEN.search(name[1])) else tag
+
+    return FIELD.sub(field, text)
+
+
+def mask(value, name=""):
+    """A value as it may be printed: everything under a credential's name hidden, and credentials in text."""
+    if value in (None, "") or isinstance(value, bool):
+        return value
+    if HIDDEN.search(name):
+        return "[hidden]"
+    if isinstance(value, dict):
+        return {key: mask(item, key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask(item) for item in value]
+    return hide_credentials(value) if isinstance(value, str) else value
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def net_changes(rows):
-    """Fold the journal into one net change per row, following a row whose key changed."""
-    entries, truncated = {}, []
+    """Fold the journal into each row's net change, as ([{table, pk, before, after}], truncated, unclear).
+
+    A row is followed by its whole contents, so it can change its key, and equal rows of a table without a key are
+    counted one by one. A key deleted and inserted again is one change. What a truncation removed isn't known row by
+    row. A table is unclear when its entries don't lead from one to the next, and then has no net changes."""
+    entries, truncated, unclear = [], [], {}
+    live, gone, held = {}, {}, {}  # by contents now, by key when deleted, by key now
+
     for row in rows:
-        table, before, after = row["table_name"], row["old_row"], row["new_row"]
+        table, pk, before, after = row["table_name"], row["pk"], row["old_row"], row["new_row"]
         if row["op"] == "TRUNCATE":
-            truncated.append(table)
+            truncated += [table] if table not in truncated else []
+            entries = [entry for entry in entries if entry["table"] != table]
+            for index in (live, gone, held):
+                for place in [place for place in index if place[0] == table]:
+                    del index[place]
             continue
 
-        def key(values):
-            return table, json.dumps({k: values.get(k) for k in row["pk"] or values}, sort_keys=True)
+        def contents(values):
+            return table, json.dumps(values, sort_keys=True)
 
-        first = before
-        if before is not None:
-            first = entries.pop(key(before), (before, None))[0]
+        def key(values):
+            return contents({name: values.get(name) for name in pk} if pk else values)
+
+        if before is None:
+            entry = gone.pop(key(after), None)
+        else:
+            same = live.get(contents(before))
+            entry = same.pop() if same else None
+            if entry is None and pk and (key(before) in held or key(before) in gone):
+                unclear[table] = True
+            elif pk:
+                held.pop(key(before), None)
+        if entry is None:
+            entry = {"table": table, "pk": list(pk or ()), "before": before, "after": None}
+            entries.append(entry)
+        entry["after"] = after
         if after is not None:
-            entries[key(after)] = (first, after)
-        elif first is not None:
-            entries[key(before)] = (first, None)
-    return entries, truncated
+            live.setdefault(contents(after), []).append(entry)
+            if pk:
+                held[key(after)] = entry
+        elif entry["before"] is not None:
+            gone[key(entry["before"])] = entry
+    return ([entry for entry in entries if entry["table"] not in unclear and (entry["before"], entry["after"]) != (None, None)],
+            truncated, list(unclear))
 
 
 def show(table, column, value):
-    if value is not None and (HIDDEN.search(column) or (table, column) == ("app_private_setting", "value")):
-        return "[hidden]"
-    text = json.dumps(value, ensure_ascii=False)
+    value = "[hidden]" if value is not None and (table, column) == ("app_private_setting", "value") else mask(value, column)
+    text = value if value == "[hidden]" else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= VALUE_LIMIT else text[:VALUE_LIMIT] + "..."
 
 
-def print_changes(rows):
-    entries, truncated = net_changes(rows)
-    print(f"db: {len(entries)} row{'' if len(entries) == 1 else 's'} changed"
-          + (f", truncated {', '.join(truncated)}" if truncated else ""))
-    for (table, key), (before, after) in list(entries.items())[:ROW_LIMIT]:
-        pk = json.loads(key)
-        name = " ".join(str(value) for value in pk.values()) if len(key) < 200 else "(no primary key)"
-        if before is None:
-            values = {k: show(table, k, v) for k, v in after.items() if v is not None and k not in pk}
-            print(f"  + {table} {name} " + "{" + ", ".join(f"{k}: {v}" for k, v in values.items()) + "}")
-        elif after is None:
-            print(f"  - {table} {name}")
+def describe_changes(rows):
+    entries, truncated, unclear = net_changes(rows)
+    lines = [f"db: {len(entries)} row{'' if len(entries) == 1 else 's'} changed"]
+    for table in truncated:
+        lines.append(f"  truncated {table}: the rows it held are gone and aren't listed")
+    for table in unclear:
+        count = sum(row["table_name"] == table for row in rows)
+        lines.append(f"  unclear {table}: {count} writes whose net change can't be told. They are in moopa_verify.change_log")
+    for entry in entries[:ROW_LIMIT]:
+        table, pk, before, after = entry.values()
+        whole = after or before
+        name = table + " " + (" ".join(show(table, column, whole[column]).strip('"') for column in pk)
+                              or "(no primary key)")
+        if before and after:
+            values = {column: f"{show(table, column, before.get(column))} -> {show(table, column, after.get(column))}"
+                      for column in after if before.get(column) != after.get(column)}
+        elif after or not pk:
+            values = {column: show(table, column, value) for column, value in whole.items()
+                      if value is not None and column not in pk}
         else:
-            values = {k: f"{show(table, k, before.get(k))} -> {show(table, k, after.get(k))}"
-                      for k in after if before.get(k) != after.get(k)}
-            print(f"  ~ {table} {name} " + ("{" + ", ".join(f"{k}: {v}" for k, v in values.items()) + "}"
-                                            if values else "(written, no net change)"))
+            values = {}
+        lines.append(f"  {'~' if before and after else '+' if after else '-'} {name}" + (
+            " {" + ", ".join(f"{column}: {value}" for column, value in values.items()) + "}" if values
+            else " (written, no net change)" if before and after else ""))
     if len(entries) > ROW_LIMIT:
-        print(f"  and {len(entries) - ROW_LIMIT} more: verify sql \"SELECT * FROM moopa_verify.change_log\"")
+        lines.append(f"  and {len(entries) - ROW_LIMIT} more: verify sql \"SELECT * FROM moopa_verify.change_log\"")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------- every stack on this machine
@@ -1021,7 +1237,7 @@ def parse(argv):
     attempt.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
     attempt.add_argument("--app", help="default: the actor's own")
     body = attempt.add_mutually_exclusive_group()
-    body.add_argument("--data", metavar="JSON", help="a JSON body, or - to read it from standard input")
+    body.add_argument("--data", metavar="JSON", help="POST this JSON body, or - to read it from standard input")
     body.add_argument("--form", action="append", metavar="K=V", help="a form field; repeat for more")
     attempt.add_argument("--reset", action="store_true", help="restore the seed first")
     attempt.add_argument("--no-diff", action="store_true", help="don't print the rows changed")
@@ -1042,9 +1258,12 @@ def parse(argv):
 
 def json_body(text):
     try:
-        return json.loads(sys.stdin.read() if text == "-" else text)
+        body = json.loads(sys.stdin.read() if text == "-" else text)
     except ValueError:
         raise Problem("--data isn't valid JSON.") from None
+    if body is None:
+        raise Problem("--data null would be sent as a GET. Leave --data out, or give '{}' for an empty POST.")
+    return body
 
 
 def form_body(fields):
@@ -1081,12 +1300,12 @@ def run(args):
             return subprocess.run(["docker", "exec", "-i", stack._container("db"), "psql", "-X", "-v",
                                    "ON_ERROR_STOP=1", "-U", "postgres", "-d", "verification"],
                                   input=query.encode()).returncode
-        stack.settings = read_settings(worktree)
         if args.command == "reseed":
+            stack.configure()
             stack.reseed(stack.scan())
         elif not stack.sync():
             if args.command == "init":
-                stack.start_apps(reload=True)
+                stack.refresh(INIT)
             else:
                 stack.reset()
         print(f"{args.command} finished in {time.monotonic() - started:.1f}s")
@@ -1095,8 +1314,8 @@ def run(args):
 def main():
     try:
         return run(parse(sys.argv[1:])) or 0
-    except (RuntimeError, ValueError) as problem:
-        print(f"verify: {problem}", file=sys.stderr)
+    except (RuntimeError, ValueError, OSError) as problem:
+        print(f"verify: {hide_credentials(str(problem))}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
