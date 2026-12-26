@@ -323,6 +323,7 @@ When a change touches UI and browser verification is requested (or authorized by
   unless the user wants them kept open or is using them.
 - For authorised unattended checks, use the project's existing browser tooling with isolated sessions
   per actor. Wait for an observable result with a timeout. Report a timeout as inconclusive until diagnosed.
-- Check browser console errors and page errors.
+- Check browser console errors and page errors. [`verify look <path> --as <actor>`](verification-cli.md#pages-in-a-browser)
+  prints both, with failed requests and sideways scrolling, for a page on a verification stack.
 - Validate Alpine interactions, not just static HTML.
 - Capture screenshots when visual polish is relevant.

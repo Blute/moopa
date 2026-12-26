@@ -177,6 +177,25 @@ class Stack(unittest.TestCase):
                                  capture_output=True)
         self.assertNotEqual(outside.returncode, 0)
 
+    @unittest.skipUnless(shutil.which("agent-browser"), "agent-browser isn't installed")
+    def test_a_page_is_checked_in_a_browser(self):
+        faulty = verify(self.project, "look", "/faulty/", "--as", "writer", "--width", "390", ok=False)
+        for expected in ("console: Sample console error", "page error: Error: Sample page error",
+                         "HTTP 404: GET http://hub.localhost", "scrolls sideways: ", "div#wide",
+                         "Not loaded from outside the stack: assets.invalid"):
+            self.assertIn(expected, faulty)
+        self.assertNotIn("HTTP 404: GET https://assets.invalid", faulty)
+        # One page's faults aren't reported for the next. A reset doesn't sign the browser out, even from a
+        # session made after the seed.
+        (verify_stack.ROOT / verify_stack.run_name(self.project) / "cookies/writer@hub").unlink()
+        self.assertIn('"writer@example.com"', verify(self.project, "look", "/plain/", "--as", "writer"))
+        verify(self.project, "reset")
+        session = f"{self.name}-hub-writer"
+        for step in (["reload"], ["get", "title"]):
+            page = subprocess.run(["agent-browser", "--session", session, *step], capture_output=True, text=True)
+        self.assertIn("writer@example.com", page.stdout)
+        self.assertIn("/login/", verify(self.project, "look", "/plain/", "--as", "anon", "--close", ok=None))
+
     def test_unsafe_places_are_refused(self):
         secret = self.project / "code/shared/.env"
         secret.touch()

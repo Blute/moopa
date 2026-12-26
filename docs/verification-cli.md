@@ -25,6 +25,7 @@ db: 1 row changed
 | --- | --- |
 | `up [--rebuild] [--empty] [--subnet CIDR]` | Starts this worktree's stack, or reuses it. Prints the commits it runs and each app's address |
 | `try <path> [endpoint] --as <actor or anon>` | Sends one request and prints the answer, a failure's message and line, and the rows changed |
+| `look <path> --as <actor or anon>` | Opens a page in a browser and prints what went wrong on it |
 | `reset` | Puts the database back to its seed. Sessions stay |
 | `reseed` | Rebuilds the database from the table definitions and the fixture |
 | `init` | Re-initialises every app and checks the schema against the database |
@@ -51,6 +52,27 @@ The rows are the net change since just before the request, from a journal that t
 by triggers are included. Rolled-back work is not. An update that writes the same values says so. Work an app does in the
 background, such as writing `moo_error_log`, can land in the same list or in the next one. Sessions and sign-in requests
 aren't recorded, and columns that hold credentials print as `[hidden]`.
+
+## Pages in a browser
+
+`look` needs [agent-browser](https://agent-browser.dev): `npm install -g agent-browser && agent-browser install`.
+
+```sh
+./code/moopa/scripts/verify look /orders/ --as buyer --width 390
+```
+
+It signs the browser in with the session `try` uses, then prints where the page ended up, console errors, uncaught page
+errors, requests to the stack that answered 4xx or 5xx, and whether the page scrolls sideways and what sticks out. Any
+of those makes the exit code 1. Hosts outside the stack that a page asked for, such as an icon or font service, are
+listed apart and don't. It also saves a screenshot and prints its path.
+
+- `--width` is 1280 (the default) or 390. `--app` is as for `try`.
+- The browser stays open for `agent-browser --session <name>`, which `look` prints, to click through the page. Each actor
+  on each app has a browser of its own. `--close` closes it afterwards, and `down` closes them all.
+- `reset` leaves the browser signed in. A reseed makes new sessions, and a session lasts about 30 minutes: `look` again
+  to sign the browser back in.
+- The browser runs on your machine, not on the stack's closed network. `look` allows it only the stack's own hosts,
+  which is an added safeguard and not an operating system firewall. Don't open other sites in that session.
 
 ## What an edit does
 
