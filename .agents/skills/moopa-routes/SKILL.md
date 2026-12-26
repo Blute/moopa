@@ -302,6 +302,7 @@ const result = await req({
 | `id` | string | Record ID → becomes `url.id` |
 | `limit` | number | Result limit → becomes `url.limit` |
 | `url_params` | object | Additional URL params |
+| `handlesRefusals` | boolean | Pass `true` when displaying `reqError(error)` inline. Suppresses the toast only for a 4xx JSON response (except 401) marked `X-Refusal: true` with a nonblank `error` string. The promise still rejects. |
 | `toastOnError` | boolean | `true` by default. `false` leaves the error toast to the caller, which explains the error its own way; a 401 still sends the browser to sign in |
 
 ## Data Flow: Frontend → Backend

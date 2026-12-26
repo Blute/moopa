@@ -94,10 +94,12 @@
 // error shows a toast (401 sends the browser to sign in) and is re-thrown for the caller.
 // The page's own query string rides along; a parameter req() is given replaces the page's of
 // that name, so an edit page at ?id=… can still ask for another id.
+// handlesRefusals: true leaves marked validation messages to the caller. Other failures still toast.
 // toastOnError: false leaves the toast to the caller, which explains the error its own way; a 401
 // still sends the browser to sign in.
 // ---------------------------------------------------------------------------------------------
-async function req({ method, route, endpoint, x_signed_route, x_signature, q, exclude_ids, limit, id, url_params, body, data, callback, toastOnError = true } = {}) {
+async function req({ method, route, endpoint, x_signed_route, x_signature, q, exclude_ids, limit, id, url_params, body, data, callback, toastOnError = true, handlesRefusals = false } = {}) {
+  let refusalForCaller = false;
   try {
     let payload = body || data || null;
     if (!method) method = payload ? 'POST' : 'GET';
@@ -150,6 +152,10 @@ async function req({ method, route, endpoint, x_signed_route, x_signature, q, ex
       const errorBody = await response.json();
       message = errorBody.error || errorBody.message || response.statusText;
       loginRoute = errorBody.login_route || null;
+      // A later server failure can retain the header. Authentication still needs a redirect.
+      refusalForCaller = handlesRefusals && response.status >= 400 && response.status < 500
+        && response.status !== 401 && response.headers.get('X-Refusal') === 'true'
+        && typeof errorBody.error === 'string' && errorBody.error.trim() !== '';
     }
     throw new Error(JSON.stringify({ status: response.status, message: message || 'An unexpected error occurred', login_route: loginRoute }));
   } catch (error) {
@@ -159,10 +165,21 @@ async function req({ method, route, endpoint, x_signed_route, x_signature, q, ex
     if (parsed.status === 401) {
       if (toastOnError) window.toast({ type: 'error', message: 'You are not signed in. Taking you to sign in…', duration: 5000 });
       setTimeout(() => { window.location.href = parsed.login_route || '/login'; }, 2500);
-    } else if (toastOnError) {
+    } else if (toastOnError && !refusalForCaller) {
       window.toast({ type: 'error', title: 'Something went wrong', description: parsed.message || 'Contact an administrator if this continues.', duration: 6000 });
     }
     throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Read a req() failure for display as text in a form or dialog.
+function reqError(error, fallback = "That didn't work.") {
+  try {
+    const message = JSON.parse(error.message)?.message;
+    return typeof message === 'string' && message.trim() ? message : fallback;
+  } catch {
+    return error?.message || fallback;
   }
 }
 

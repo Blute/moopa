@@ -78,7 +78,9 @@ for session, expected in [(buyer, {"A"}), (other, {"B"})]:
 PY
 ```
 
-Each session has its own cookie jar. Sign-in uses the development email link
+Each session has its own cookie jar. Reuse a signed-in session for the same actor
+to avoid sign-in throttling. Use separate sessions for different actors or when
+testing independent logins. Sign-in uses the development email link
 and the application's approval and continue actions. A fresh GET of the
 sign-in page must then redirect the signed-in browser. Verify the user's
 permissions separately through a protected result. Check
