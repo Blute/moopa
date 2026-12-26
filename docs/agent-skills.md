@@ -1,8 +1,11 @@
 # Agent skills
 
-Moopa's agent skills live in `.agents/skills/` here: how Moopa routes, tables, components (and the legacy controls), queries, search and React islands work, and `route-map`, which keeps `route_links.json` current. They are the reference an agent follows before writing Moopa code.
+The [skill table](conventions.md#key-local-skills) maps tasks to Moopa's skills. Start in the
+project's `AGENTS.md`. Claude Code reaches it through `CLAUDE.md`. Codex and Antigravity can read
+`AGENTS.md` directly. Open the referenced rules and the relevant skill body explicitly. If discovery
+is unavailable, read `code/moopa/.agents/skills/<name>/SKILL.md`.
 
-Agents only look for skills in a repository's own `.agents/skills` (Codex, Cursor, OpenCode) and `.claude/skills` (Claude Code), never inside a submodule. A project therefore links each Moopa skill into its own folder:
+Expose the pinned skills in the project's discovery directories:
 
 ```txt
 .claude/skills                        -> ../.agents/skills
@@ -18,10 +21,30 @@ A link means updating the `code/moopa` submodule updates the skill. A copy drift
 From the project's root:
 
 ```sh
-bash code/moopa/scripts/link-skills.sh           # replace copies, link new skills, drop stale links
+bash code/moopa/scripts/link-skills.sh           # report conflicts, link new skills, drop stale links
 bash code/moopa/scripts/link-skills.sh --check   # report only; exits 1 if a skill is copied or missing
 ```
 
-Run it after creating a project and after each Moopa update. A project's CI runs `--check` so a copy can't creep back. A copy it replaces is deleted from the working tree; it is in git, so the diff shows what went, and anything project-specific in it belongs in a skill of the project's own.
+## Upgrading an existing project
+
+Run the check before linking. The framework now supplies `alpine`, `assets-management`,
+`design-foundations`, `icons` and `sql-files`. Compare each conflicting directory with its pinned
+counterpart. Preserve local additions in project guidance or a separately named skill. Move the old
+directory out of the discovery tree before linking. The linker refuses to overwrite existing files,
+directories or unrelated links. Review the diff and commit the links with the pin update.
+Keep the four floor rules in the project entry even if the submodule is unavailable.
+
+## Checking guidance
+
+Run `python3 code/moopa/scripts/check-agent-setup.py` at the project root. It checks the committed
+pin, checkout, build marker, rules and links offline. During a deliberate pin update, commit the
+new pin and links on the branch before checking. Use `--upstream origin/main` to compare against
+an already fetched framework ref. The report names its comparison commit and never fetches or
+changes the checkout. A stale local ref cannot establish that a remote is current.
+
+If the submodule is absent, initialise the recorded commit with `git submodule update --init`.
+Investigate a mismatched checkout or local edits before switching. If a legacy pin lacks these
+tools or rules, retain the project's instructions until its upgrade is reviewed. Review runtime
+changes and **After merging** steps alongside guidance changes. Do not silently move a pin.
 
 Git stores the links as symlinks. On Windows, clone with `core.symlinks=true` (and Developer Mode on), or each link checks out as a small text file, which `--check` reports.

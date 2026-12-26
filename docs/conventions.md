@@ -105,6 +105,8 @@ Custom tags are loaded from configured tag mappings such as:
 | `moopa-routes` | Creating or modifying routes, endpoints, access control, frontend `req()` calls |
 | `moopa-table-definitions` | Creating tables, adding fields, defining schema |
 | `moopa-components` | Form fields, pickers, uploads and admin lists: inline markup bound to the components in `moopa.js` |
+| `moopa-controls` | Maintaining legacy control tags |
+| `moopa-react-islands` | Embedding or changing React islands |
 | `moopa-queries` | Writing CFML/PostgreSQL queries, JSON aggregation, `db.select()` |
 | `moopa-search` | Search endpoints, trigram search, JSONB search |
 | `design-foundations` | UI layout, spacing, hierarchy, alerts, cards, and component composition |
@@ -123,6 +125,9 @@ If an external/global skill is available for browser automation, use it for UI t
 A skill is a local instruction set stored in a `SKILL.md` file.
 
 ### Available local skills
+
+If discovery is unavailable, open `code/moopa/.agents/skills/<name>/SKILL.md` directly for a framework skill.
+Use the project copy for a project-specific skill.
 
 All skills under this directory are available to agents that support local skill discovery:
 
