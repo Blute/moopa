@@ -116,7 +116,7 @@ Custom tags are loaded from configured tag mappings such as:
 | `sql-files` | SQL file naming and organisation in `config/sql/` |
 | `route-map` | Adding, moving or deleting a route, or changing the links a page renders: keeps `route_links.json` in step |
 
-If an external/global skill is available for browser automation, use it for UI testing rather than guessing from markup.
+For UI testing, follow the [verification guidance](#what-to-verify-and-what-to-keep) and any applicable browser skill.
 
 ---
 
@@ -257,10 +257,19 @@ The project's dev database is outside it (Running locally, above).
 
 Derive the expected outcome from the user's requirements or domain rules, independently of the implementation.
 Identify the most consequential ways the change could fail, usually one to three.
-Run relevant existing checks first. Use a disposable check or a manual interaction for each remaining risk.
-For changed browser behaviour, exercise the interaction in a real browser when authorised. Checking for a
-button in HTML alone cannot tell you whether clicking it works. If browser use is unavailable or unauthorised,
-report which interactions remain unverified.
+Run relevant existing checks first. For each remaining risk, name the actor and expected outcome.
+Use the simplest check that can observe it. A direct check and a report of what happened are enough.
+Write a script only when it helps, for example to coordinate concurrent requests or repeat a complex setup.
+
+- **Persisted state.** Inspect the affected records in the disposable local database when permitted.
+- **Access and response behaviour.** Call the real endpoint as the relevant actor. Use separate sessions
+  for different actors. If a header matters, inspect it on the actual response. The disposable
+  `Session.request()` and `Session.endpoint()` return status and body only.
+  A 409 alone cannot establish that `X-Refusal: true` was sent.
+- **Browser behaviour.** When authorised, exercise the changed interaction in a real browser against
+  the application. Start with the riskiest journey. For an inline refusal, for example, check that the
+  dialog stays open, the input survives and the reason appears without a duplicate toast. A simulated
+  response can hide a missing header. Report any interaction you could not verify.
 
 For example, try reading another organisation's record through the application. For a refused write, check
 what must remain unchanged, including effects of earlier calls. Add a concurrency or forced-failure scenario
@@ -304,8 +313,11 @@ Apply the following checks as appropriate.
 
 When a change touches UI and browser verification is requested (or authorized by an autonomous workflow):
 
-- Render the affected route in the sanctioned browser tool (in T3 Code, `preview_*` only when browser work was asked
-  or authorized; close any tab you opened before replying).
+- Render the affected route with an authorised browser tool. For a requested live review in T3 Code,
+  use the native `preview_*` tools. Close tabs you opened
+  unless the user wants them kept open or is using them.
+- For authorised unattended checks, use the project's existing browser tooling with isolated sessions
+  per actor. Wait for an observable result with a timeout. Report a timeout as inconclusive until diagnosed.
 - Check browser console errors and page errors.
 - Validate Alpine interactions, not just static HTML.
 - Capture screenshots when visual polish is relevant.
