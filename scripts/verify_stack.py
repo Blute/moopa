@@ -565,8 +565,9 @@ class Stack(Run):
         self.start_apps(reload=level == INIT)
         self.save_state(pending=NOTHING)
 
-    def sync(self):
-        """Bring the running stack in line with the working tree, doing no more than the edits need."""
+    def sync(self, reset=False):
+        """Bring the running stack in line with the working tree, doing no more than the edits need. A reset puts
+        the seed back before the apps are re-initialised, as they can't be on a database that has drifted."""
         had = self.configure()
         files, before = self.scan(), self.state["files"]
         changed = [name for name in sorted(files.keys() | before.keys())
@@ -586,7 +587,7 @@ class Stack(Run):
             print(f"Reseeding the verification database: {why or 'config/verification.json'}", flush=True)
             self.reseed(files)
         else:
-            if self.state["phase"] == "restoring":
+            if reset or self.state["phase"] == "restoring":
                 self.save_state(pending=level)
                 if level == RESTART:
                     self.restart()
@@ -595,7 +596,7 @@ class Stack(Run):
                 self.refresh(level)
                 print("Re-initialised " + ", ".join(self.settings["apps"]), flush=True)
             self.save_state(files=files)
-        return level == RESEED
+        return reset or level == RESEED
 
     def wanted(self):
         if not self.state.get("empty"):
@@ -941,9 +942,7 @@ class Stack(Run):
 
     def attempt(self, path, endpoint, *, actor, app, obj, form, reset, diff):
         self.require_running()
-        reseeded = self.sync()
-        if reset and not reseeded:
-            self.reset()
+        self.sync(reset)
         app = self.choose(actor, app)
         visitor = self.visitor(actor, app)
         if endpoint:
@@ -1504,11 +1503,8 @@ def run(args):
         if args.command == "reseed":
             stack.configure()
             stack.reseed(stack.scan())
-        elif not stack.sync():
-            if args.command == "init":
-                stack.refresh(INIT)
-            else:
-                stack.reset()
+        elif not stack.sync(reset=args.command == "reset"):
+            stack.refresh(INIT)
         print(f"{args.command} finished in {time.monotonic() - started:.1f}s")
 
 

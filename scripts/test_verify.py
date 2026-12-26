@@ -277,6 +277,12 @@ class Stack(unittest.TestCase):
         output = verify(self.project, "init", ok=False)
         self.assertIn("stray", output)
         self.assertNotIn("moopa_verify", output)
+        # The apps still have to be re-initialised, which can only work once the seed is back.
+        self.assertIn("HTTP 200", verify(self.project, "try", "/", "--as", "writer", "--reset"))
+        verify(self.project, "sql", "ALTER TABLE note ADD COLUMN stray text")
+        verify(self.project, "init", ok=False)
+        verify(self.project, "reset")
+        self.assertIn("HTTP 200", verify(self.project, "try", "/", "--as", "writer"))
 
     def test_only_the_gateway_is_reachable(self):
         for key in ("hub", "db"):
