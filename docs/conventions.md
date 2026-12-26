@@ -104,6 +104,7 @@ Custom tags are loaded from configured tag mappings such as:
 
 | Skill | When to use |
 |-------|-------------|
+| `moopa-browser` | Checking real controls, dialogs, saves and inline refusals |
 | `moopa-routes` | Creating or modifying routes, endpoints, access control, frontend `req()` calls |
 | `moopa-table-definitions` | Creating tables, adding fields, defining schema |
 | `moopa-components` | Form fields, pickers, uploads and admin lists: inline markup bound to the components in `moopa.js` |
@@ -257,25 +258,40 @@ The project's dev database is outside it (Running locally, above).
 
 ### What to verify and what to keep
 
-Derive the expected outcome from the user's requirements or domain rules, independently of the implementation.
-Identify the most consequential ways the change could fail, usually one to three.
-Run relevant existing checks first. For each remaining risk, name the actor and expected outcome.
-Use the simplest check that can observe it. A direct check and a report of what happened are enough.
-Write a script only when it helps, for example to coordinate concurrent requests or repeat a complex setup.
+Use the requirement to name the actor, expected outcome and what must stay unchanged. Choose the simplest check that can
+observe each material risk. Run relevant existing checks. For a UI change, start with the actual
+interaction when authorised. One journey can cover several rows. Skip unrelated rows.
 
-- **Persisted state.** Inspect the affected records in the disposable local database when permitted.
-- **Access and response behaviour.** Call the real endpoint as the relevant actor. Use separate sessions
-  for different actors. If a header matters, inspect it on the actual response. The disposable
-  `Session.request()` and `Session.endpoint()` return status and body only.
-  A 409 alone cannot establish that `X-Refusal: true` was sent.
-- **Browser behaviour.** When authorised, exercise the changed interaction in a real browser against
-  the application. Start with the riskiest journey. For an inline refusal, for example, check that the
-  dialog stays open, the input survives and the reason appears without a duplicate toast. A simulated
-  response can hide a missing header. Report any interaction you could not verify.
+| Change | How to check |
+|---|---|
+| Startup, scripts or routes | Check the affected app starts, schema preview and engine logs. Use `node --check` on edited JS and `python3 code/moopa/scripts/assert-route-links.py` for route links. |
+| Controls and refusals | Use [moopa-browser](../.agents/skills/moopa-browser/SKILL.md). Click the visible control, use the dialog and check the result. |
+| CRUD, workflow or business rule | Call the narrowest real endpoint or use the changed screen. Check the same record and significant side effects against an independently known result. |
+| Access or sign-in | Use separate authenticated actors on the same record. Check lists and direct access where relevant. A refused write must leave protected data unchanged. |
+| SQL and schema | Use disposable PostgreSQL. Check a representative old row or conflicting write when relevant. |
+| Import, export or report | Inspect the actual file or rows for expected identities, totals and exclusions. |
+| Stale edits or races | Only when at risk, use independent sessions. Isolate the intended refusal reason and check which write persisted. Coordinate simultaneous requests when ordering matters. |
+| Layout or device | Check the affected viewport and scrolling area. Use a physical device for hardware claims. |
 
-For example, try reading another organisation's record through the application. For a refused write, check
-what must remain unchanged, including effects of earlier calls. Add a concurrency or forced-failure scenario
-only when the change introduces a risk or could break an existing guarantee that the checks leave uncovered.
+From the project root, use the [verification CLI](verification-cli.md) where the operator permits
+isolated verification. Substitute the project's fixture actor, path and data. Match the real caller.
+A body selects POST, including an empty JSON object. Without a body, the method is GET.
+
+```sh
+./code/moopa/scripts/verify up
+./code/moopa/scripts/verify try /orders/ load --as buyer
+./code/moopa/scripts/verify try /orders/ save --as buyer --data '{"reference":"A-1"}'
+./code/moopa/scripts/verify sql "SELECT count(*) FROM orders WHERE reference = 'A-1'"
+```
+
+Use `reset` between independent scenarios when you can discard the current changes to the disposable
+database. For a committed snapshot in production mode, see [disposable Hub verification](disposable.md).
+
+For a shared change, look for other readers and writers, including imports and reports. Check an adjacent
+path when it shares a plausible failure. For public routes check that changes preserve database sleep.
+If a header matters, inspect the real response. A 409 alone cannot prove `X-Refusal: true`.
+The committed snapshot helper's `Session.request()` and `Session.endpoint()` return status and body only.
+Write a script only where it helps, for example to coordinate a race or repeat a complex setup.
 
 Stop when the normal path and identified risks have credible evidence. Avoid repeating the same proof at
 several layers. Investigate unexpected results and report any blocked checks. A blocked check cannot pass.
@@ -293,10 +309,6 @@ distinct risks. A test that rarely fails can still protect an important boundary
 
 Report what you checked, any failures and what remains unverified. For each new permanent test, give one
 sentence naming the rule and how you demonstrated the failure.
-
-Where the operator permits a temporary database, [`verify`](verification-cli.md) runs the working tree with project-owned
-synthetic data: `verify try <path> [endpoint] --as <actor>` prints the status, `X-Refusal`, the answer and the rows changed,
-so most checks need no script. [Disposable Hub verification](disposable.md) exercises a committed snapshot in production mode.
 
 Apply the following checks as appropriate.
 
