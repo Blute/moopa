@@ -255,10 +255,12 @@ The project's dev database is outside it (Running locally, above).
 
 ### What to verify and what to keep
 
-Start with the intended outcome and the most consequential ways the change could fail, usually one to three.
+Derive the expected outcome from the user's requirements or domain rules, independently of the implementation.
+Identify the most consequential ways the change could fail, usually one to three.
 Run relevant existing checks first. Use a disposable check or a manual interaction for each remaining risk.
 For changed browser behaviour, exercise the interaction in a real browser when authorised. Checking for a
-button in HTML alone cannot tell you whether clicking it works.
+button in HTML alone cannot tell you whether clicking it works. If browser use is unavailable or unauthorised,
+report which interactions remain unverified.
 
 For example, try reading another organisation's record through the application. For a refused write, check
 what must remain unchanged, including effects of earlier calls. Add a concurrency or forced-failure scenario
