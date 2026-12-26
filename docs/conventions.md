@@ -152,6 +152,21 @@ Skill name resolution:
 
 ---
 
+## Shared validation
+
+- Put a business rule in the project library that owns the concept. Before writing a new check, look for
+  an existing function there. Use the same normalisation for lookups and writes, including imports and
+  direct SQL callers. Keep routes focused on the request and response.
+- When several workflows accept the same value, share a small CFML function that parses it without
+  writing, querying or reading session state. Return the cleaned value or a validation problem. A form
+  can refuse the first problem in its usual way, while an import can collect problems with row numbers.
+- Each operation chooses which fields it may write and handles missing keys, blanks, nulls and zero
+  deliberately. For example, a blank can clear a value on edit but leave it unchanged during an import.
+  Never pass an entire submitted struct to `db.save()` just because its values passed validation.
+- Keep permissions, related-record checks and transaction boundaries in the operation. Reuse existing
+  field metadata for shared choices. A database constraint can protect a fact that must hold for every
+  writer, but adding a CFML rule alone requires no schema change.
+
 ## Forms
 
 A page writes its form in its own route: the markup inline, with Moopa's classes, and the behaviour from the
