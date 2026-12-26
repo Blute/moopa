@@ -50,6 +50,8 @@
         </cfif>
         <cfset var stored = actual.expression />
         <cfif numericCheck>
+            <!--- Strip casts only from integer literals, never from the column itself. --->
+            <cfset stored = reReplace(stored, "\(([0-9]+)\)::(numeric|double precision|real)\b", "\1", "all") />
             <cfif compareNoCase(reReplace(expected, "\s", "", "all"), reReplace(stored, "[()\s]", "", "all")) EQ 0>
                 <cfreturn "" />
             </cfif>
@@ -61,7 +63,7 @@
                     <cfreturn "definition differs from database" />
                 </cfif>
             </cfloop>
-            <cfset stored = reReplace(stored, "::(character varying|text)(\[\])?", "", "all") />
+            <cfset stored = reReplace(stored, "::(character varying|text|bpchar)(\[\])?", "", "all") />
             <cfset stored = reReplace(stored, "[()\s]", "", "all") />
             <cfset expected = fieldName & "=ANYARRAY[" & arrayToList(reMatch("'[A-Za-z0-9_-]+'", expected)) & "]" />
             <cfif compare(expected, stored) EQ 0>
