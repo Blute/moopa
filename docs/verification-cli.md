@@ -1,0 +1,130 @@
+# Checking changes with `verify`
+
+`code/moopa/scripts/verify` runs a project's working tree, uncommitted edits included, against a real engine
+and database of its own. Change a file, send a request as a named person, and read the answer and the rows it
+changed. Nothing it does reaches a development or hosted database.
+
+Run it from the project root. It needs Python 3.12 or later, Git and a local Docker engine. Follow the operator's
+rules on temporary databases.
+
+```sh
+./code/moopa/scripts/verify up
+./code/moopa/scripts/verify try /orders/ load --as buyer
+./code/moopa/scripts/verify try /orders/ save --as buyer --data '{"reference":"A-1"}'
+```
+
+```
+buyer on hub: HTTP 200 application/json (12 ms)
+{"id":"0199..."}
+body: /home/you/.local/share/moopa-verification/shop-1a2b3c4d/bodies/2.json (61 bytes)
+db: 1 row changed
+  + orders 0199... {reference: "A-1", created_at: "2026-01-01T00:00:00+00:00"}
+```
+
+| Command | What it does |
+| --- | --- |
+| `up [--rebuild] [--empty] [--subnet CIDR]` | Starts this worktree's stack, or reuses it. Prints the commits it runs and each app's address |
+| `try <path> [endpoint] --as <actor or anon>` | Sends one request and prints the answer, a failure's message and line, and the rows changed |
+| `reset` | Puts the database back to its seed. Sessions stay |
+| `reseed` | Rebuilds the database from the table definitions and the fixture |
+| `init` | Re-initialises every app and checks the schema against the database |
+| `sql [query]` | Runs SQL, given or from standard input, in this stack's database only |
+| `logs [--tail N]` | Prints the engine's log |
+| `list` | Lists every verification stack on the machine, `disposable.py`'s too, and marks those whose worktree is gone |
+| `down` | Removes this worktree's stack. `down <name>` and `down --stale` list what they would remove, and remove it with `--yes` |
+
+Each Git worktree has one stack, named after its folder. Commands in one worktree take turns, so parallel agents never
+see each other's rows in a result. For separate data, use separate worktrees.
+
+## Requests
+
+`--as` is required, so a check never passes only because it ran as a sysadmin. `anon` is a new visitor each time.
+A path alone is a page (GET). With an endpoint it is the POST a page's `req()` makes. Give a body with `--data` (JSON,
+or `-` for standard input), or repeat `--form name=value` for a form post.
+
+- `--app <name>` sends it to another app, signing the actor in there first. Profiles belong to one app.
+- `--reset` restores the seed first. `--no-diff` leaves out the rows.
+- Redirects are shown, not followed. The exit code is 1 when the answer is a 5xx or there is none.
+- Long answers are cut short. The `body:` file has all of it, for the last 20 answers.
+
+The rows are the net change since just before the request, from a journal that triggers keep. Cascades and changes made
+by triggers are included. Rolled-back work is not. An update that writes the same values says so. Work an app does in the
+background, such as writing `moo_error_log`, can land in the same list or in the next one. Sessions and sign-in requests
+aren't recorded, and columns that hold credentials print as `[hidden]`.
+
+## What an edit does
+
+The next command compares the files with the last ones it ran and does only what they need:
+
+| Edited | Before the next request |
+| --- | --- |
+| Views, tags, scripts, styles | Nothing |
+| An existing `.cfc`, or a `.json` file under `code/` such as a menu | `?init` on every app |
+| `code/www/.cfconfig.json` | The engine restarts |
+| A route file added, removed or renamed; anything in a `tables` folder; `config/sql/`; the fixture; the cast | A reseed, which says so and discards rows changed since |
+| The apps or the database image | It asks for `verify up` |
+| The Dockerfile or what it installs | Nothing until `verify up`, which builds with Docker's cache |
+
+A reseed always starts from an empty database: the initial SQL, the schema, a restart, every app started, then the
+fixture once. It fails unless the schema preview then says `NOTHING TO DEPLOY`. The result is copied to a second
+database, `seed`, which `reset` restores. Changes made by `try` or `sql` never reach the seed.
+
+A fixture that grants access to a single endpoint needs `verify reseed` after that endpoint is added to an existing
+route file.
+
+## The project's settings
+
+`config/verification.json` is optional. Without it: `postgres:18`, the `hub` app, no fixture, and one actor, `admin`.
+
+```json
+{
+  "database_image": "example-postgres:18",
+  "fixture": "config/sql/verification/orders.sql",
+  "apps": ["hub", "shop"],
+  "cast": {
+    "staff": { "app": "hub", "email": "staff@example.com" },
+    "buyer": { "app": "shop", "email": "buyer@example.com" }
+  }
+}
+```
+
+- **`database_image`** needs PostgreSQL 18, the extensions `config/sql/moopa_init.sql` creates and a
+  `uuid_generate_v7()` function, which stock `postgres:18` doesn't have. An image missing locally is pulled.
+- **`apps`** are folders under `code/apps`, and must include `hub`. The project's `Application.cfc` must choose the app
+  from the request's host and `<APP>_BASE_URL`, as Moopa Starter's does.
+- **`cast`** are the people who can be named with `--as`. The fixture gives each a profile in their app with
+  `can_login`. `admin@example.com` is the configured sysadmin and needs no profile. Use example.com addresses only.
+- **`fixture`** is loaded once into an empty database, so it needn't be repeatable. It runs with the setting
+  `moopa.disposable` on, which it should insist on:
+
+  ```sql
+  DO $$ BEGIN
+      IF current_setting('moopa.disposable', true) IS DISTINCT FROM 'on' THEN
+          RAISE EXCEPTION 'This fixture is for a disposable database';
+      END IF;
+  END $$;
+  ```
+
+- **`fixture_setting`** names a second setting to turn on, for a fixture that still checks for its own.
+
+Keep the file, and Moopa's `scripts`, `docs` and `.agents`, out of the image with `.dockerignore`.
+
+## What it runs, and its limits
+
+- The engine and database are on an internal Docker network with no published ports and no way out: no hosted database,
+  storage, email or other API can be reached. A small Caddy container joins that network to one port on `127.0.0.1`.
+  Every app is at `http://<app>.localhost:<port>/`, which browsers treat as secure, so `Secure` cookies work.
+- `code/` is mounted read-only. The project's `.env` is never read, and a tree with an environment file inside `code/` is
+  refused. Settings an app needs from `.env` are not there.
+- Only a local Docker engine is used. A remote `DOCKER_HOST` or context is refused, a selected remote builder is ignored,
+  and nothing runs when `APP_ENVIRONMENT` is `production` or `staging`.
+- Cookies, generated passwords and answers are in `~/.local/share/moopa-verification/<stack>`, readable only by
+  you. Anyone who can use Docker can also read a container's settings.
+- The engine runs in development mode, as a local stack does. For the production mode a hosted app runs in, check the
+  commit with [`disposable.py`](disposable.md).
+- The database is in memory. After Docker restarts, `verify up` rebuilds it.
+- `down` refuses a stack that anything else is attached to, such as a preview adapter, and says what.
+
+If a file can't be read by the engine's user, the command names it. On Linux, `verify up` then runs the engine as you.
+
+`python3 scripts/test_verify.py`, from Moopa's root, checks these promises against a small sample project.

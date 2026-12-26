@@ -20,4 +20,5 @@ procedure first. Table definitions and schema previews are covered by
 A filename never grants permission to execute a script. Production changes are
 additive only. Never run SQL against a hosted database without the user's
 approval for that exact SQL. Keep secrets and real records out of scripts and
-examples. For local synthetic checks see `code/moopa/docs/disposable.md`.
+examples. For local synthetic checks see `code/moopa/docs/verification-cli.md`: `verify`
+loads the project's fixture with `moopa.disposable` on, which the fixture should insist on.

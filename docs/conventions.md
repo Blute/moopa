@@ -292,7 +292,9 @@ distinct risks. A test that rarely fails can still protect an important boundary
 Report what you checked, any failures and what remains unverified. For each new permanent test, give one
 sentence naming the rule and how you demonstrated the failure.
 
-Where the operator permits a temporary database, [disposable Hub verification](disposable.md) can exercise a committed snapshot with independent sessions and project-owned synthetic data.
+Where the operator permits a temporary database, [`verify`](verification-cli.md) runs the working tree with project-owned
+synthetic data: `verify try <path> [endpoint] --as <actor>` prints the status, `X-Refusal`, the answer and the rows changed,
+so most checks need no script. [Disposable Hub verification](disposable.md) exercises a committed snapshot in production mode.
 
 Apply the following checks as appropriate.
 

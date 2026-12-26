@@ -1,0 +1,10 @@
+{
+  "fixture": "config/sql/fixture.sql",
+  "apps": ["hub", "field"],
+  "cast": {
+    "admin": { "app": "hub", "email": "admin@example.com" },
+    "writer": { "app": "hub", "email": "writer@example.com" },
+    "reader": { "app": "hub", "email": "reader@example.com" },
+    "driver": { "app": "field", "email": "driver@example.com" }
+  }
+}

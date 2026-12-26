@@ -5,6 +5,9 @@ synthetic checks. It starts a committed project snapshot with its pinned Moopa
 revision. Uncommitted edits are excluded. Ordinary development keeps its existing
 database and workflow.
 
+To check edits as you make them, use [`verify`](verification-cli.md) instead. This helper
+is for a committed revision in the engine's production mode, and for first-run setup.
+
 Run from the project root with Python 3.12+, Git, a local Docker engine and a
 trusted checkout with its submodule initialised. Have both images available
 locally. Supply the final Hub image built from the project's Dockerfile for
