@@ -30,6 +30,24 @@
           SELECT
             c.relname AS table_name,
             a.attnum AS ordinal_position,
+            -- DROP COLUMN also removes local constraints. Expression indexes may have a zero
+            -- in conkey, so include dependencies of their backing indexes as well.
+            EXISTS (
+                SELECT 1 FROM pg_constraint con
+                WHERE con.conrelid = c.oid AND con.contype IN ('p','u','x','c','f')
+                  AND (a.attnum = ANY(con.conkey) OR EXISTS (
+                      SELECT 1 FROM pg_depend dep
+                      WHERE dep.classid = 'pg_class'::regclass AND dep.objid = con.conindid
+                        AND dep.refclassid = 'pg_class'::regclass AND dep.refobjid = c.oid
+                        AND dep.refobjsubid = a.attnum
+                  ))
+            ) OR EXISTS (
+                -- confkey omits INCLUDE columns. Dropping one also drops the referenced index.
+                SELECT 1 FROM pg_constraint fk
+                JOIN pg_index target ON target.indexrelid = fk.conindid
+                WHERE fk.contype = 'f' AND fk.confrelid = c.oid
+                  AND a.attnum = ANY(target.indkey)
+            ) AS constrained,
             a.attname AS column_name,
             t.typname as data_type,
             CASE
@@ -83,6 +101,14 @@
             AND a.attnum > 0
             AND NOT a.attisdropped
         ),
+        -- A referencing foreign key also has conindid but does not own the index.
+        owned_indexes AS (
+          SELECT i.oid, i.relname AS name
+          FROM pg_constraint con
+          JOIN pg_class i ON i.oid = con.conindid
+          JOIN pg_namespace n ON n.oid = i.relnamespace
+          WHERE con.contype IN ('p','u','x') AND n.nspname = current_schema()
+        ),
         indexes_meta AS (
           SELECT
               t.relname AS table_name,
@@ -92,6 +118,8 @@
                   ', ' ORDER BY array_position(ix.indkey, a.attnum)
               ) AS fields,
               ix.indisunique AS unique,
+              EXISTS (SELECT 1 FROM pg_constraint fk
+                      WHERE fk.contype = 'f' AND fk.conindid = i.oid) AS referenced,
               am.amname AS type,
               pg_get_indexdef(i.oid) AS indexdef,
               COALESCE(pg_get_expr(ix.indpred, ix.indrelid), '') AS "where"
@@ -106,13 +134,13 @@
           JOIN
               pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey)
           LEFT JOIN
-              pg_constraint c ON c.conrelid = ix.indrelid AND c.conname = i.relname AND c.contype = 'p'
+              owned_indexes owner_idx ON owner_idx.oid = i.oid
           JOIN
               pg_am am ON i.relam = am.oid
           WHERE
               t.relkind = 'r'
               AND n.nspname = current_schema()
-              AND c.conname IS NULL
+              AND owner_idx.oid IS NULL
           GROUP BY
               t.relname, i.relname, ix.indisunique, am.amname, i.oid, ix.indpred, ix.indrelid
         ),
@@ -178,6 +206,7 @@
               con.conname
         )
         SELECT
+            COALESCE((SELECT jsonb_object_agg(name, true) FROM owned_indexes), '{}'::jsonb)::text AS owned_json,
             COALESCE((SELECT jsonb_agg(to_jsonb(columns_meta) ORDER BY table_name, ordinal_position) FROM columns_meta), '[]'::jsonb)::text AS columns_json,
             COALESCE((SELECT jsonb_agg(to_jsonb(indexes_meta) ORDER BY table_name, name) FROM indexes_meta), '[]'::jsonb)::text AS indexes_json,
             COALESCE((SELECT jsonb_agg(to_jsonb(foreign_keys_meta) ORDER BY table_name, name) FROM foreign_keys_meta), '[]'::jsonb)::text AS foreign_keys_json,
@@ -185,6 +214,7 @@
         </cfquery>
 
         <cfset columns = deserializeJSON(qSchema.columns_json) />
+        <cfset schema.ownedIndexes = deserializeJSON(qSchema.owned_json) />
         <cfset indexes = deserializeJSON(qSchema.indexes_json) />
         <cfset foreignKeys = deserializeJSON(qSchema.foreign_keys_json) />
         <cfset primaryKeys = deserializeJSON(qSchema.primary_keys_json) />
@@ -245,6 +275,19 @@
 
     <cfloop collection="#arguments.codeSchema#" item="code_table_schema" index="table_name">
 
+      <!--- Names are schema-wide, including on a table that does not exist yet. --->
+      <cfset local.conflict = "" />
+      <cfloop collection="#code_table_schema.indexes#" item="code_index" index="code_index_name">
+          <cfif structKeyExists(dbSchema.ownedIndexes, code_index_name)>
+              <cfset local.conflict = "index #code_index_name# belongs to a database constraint" />
+              <cfbreak />
+          </cfif>
+      </cfloop>
+      <cfif len(local.conflict)>
+          <cfset arrayAppend(result, reviewTable(table_name, local.conflict)) />
+          <cfcontinue />
+      </cfif>
+
       <!--- Check if table exists --->
       <cfset dbTableSchema = structKeyExists(dbSchema.tables, table_name)
           ? dbSchema.tables[table_name]
@@ -262,6 +305,7 @@
         <!--- Generated columns cannot be altered in place: a changed expression, or a type change on any
               column they reference (SQLSTATE 0A000), means drop-then-recreate. Per-table state keeps each
               such column scheduled once and tells the index pass which of its indexes to build again. --->
+        <cfset local.tableStart = arrayLen(result) />
         <cfset local.generatedRecreate = { "columns": {}, "indexes": {} } />
 
 
@@ -420,6 +464,13 @@
 
         </cfloop>
 
+        <!--- Withhold the dependent ALTER and index changes as well as the generated DROP. --->
+        <cfloop array="#db_table_columns#" item="local.col">
+            <cfif local.col.constrained AND structKeyExists(local.generatedRecreate.columns, local.col.column_name)>
+                <cfset local.conflict = "recreating #local.col.column_name# would remove a constraint" />
+                <cfbreak />
+            </cfif>
+        </cfloop>
         <!--- Check for additional columns --->
         <cfloop array="#db_table_columns#" item="column_in_db" index="i">
           <cfif NOT structKeyExists(code_table_schema.fields, column_in_db.column_name)>
@@ -493,6 +544,10 @@
                 </cfcatch>
             </cftry>
 
+            <cfif drop_index AND db_indexes[code_index_name].referenced>
+                <cfset local.conflict = "index #code_index_name# supports a foreign key" />
+                <cfbreak />
+            </cfif>
             <cfif create_index>
 
                 <cfset index_field_list = code_index.fields />
@@ -545,6 +600,10 @@
         <cfloop collection="#db_indexes#" item="db_index" index="db_index_name">
             <cftry>
             <cfif NOT structKeyExists(code_table_schema.indexes, db_index_name)>
+                <cfif db_index.referenced>
+                    <cfset local.conflict = "index #db_index_name# supports a foreign key" />
+                    <cfbreak />
+                </cfif>
                 <cfset sqlStatement = {
                     "table_name": "#table_name#",
                     "priority": 4,
@@ -562,6 +621,14 @@
             </cftry>
         </cfloop>
 
+
+        <cfif len(local.conflict)>
+            <cfloop condition="arrayLen(result) GT local.tableStart">
+                <cfset arrayDeleteAt(result, arrayLen(result)) />
+            </cfloop>
+            <cfset arrayAppend(result, reviewTable(table_name, local.conflict)) />
+            <cfcontinue />
+        </cfif>
 
         <!--- PRIMARY KEY --->
         <cfif arrayLen(code_table_schema.primary_keys)>
@@ -723,6 +790,14 @@
 
 
 
+
+    <cffunction name="reviewTable" access="private" returntype="struct" output="false">
+        <cfargument name="tableName" type="string" required="true" />
+        <cfargument name="reason" type="string" required="true" />
+        <cfset var title = reReplace("Review #arguments.tableName#: #arguments.reason#. SQL withheld for this table.", "[^a-zA-Z0-9_.: -]", "_", "all") />
+        <cfreturn { "table_name": arguments.tableName, "priority": 0, "type": "REVIEW",
+                    "destructive": false, "title": title, "statement": "-- " & title } />
+    </cffunction>
 
     <cffunction name="generatedColumnsDependingOn" returntype="array" access="private" output="false"
                 hint="Names of the database generated columns that read the given column, per generation_depends_on (the pg_depend catalogue, loaded with the column metadata). Postgres refuses ALTER COLUMN TYPE on a column a generated column reads (SQLSTATE 0A000) until that generated column is dropped.">
