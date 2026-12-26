@@ -19,12 +19,12 @@ Follow the project's verification guide and operator rules. For synthetic writes
 ./code/moopa/scripts/verify look /orders/ --as buyer
 ```
 
-Set `SESSION` to the session name printed by `look` for the next action. Inspect the interactive snapshot, click the visible control by its current reference, then take a new snapshot after the page changes. For example, if Edit is currently @e4:
+Set `BROWSER` to the settings file `look` prints after `--config`. Every command needs it: without it, `agent-browser` starts again signed out and without the stack's limits. Inspect the interactive snapshot, click the visible control by its current reference, then take a new snapshot after the page changes. For example, if Edit is currently @e4:
 
 ```sh
-agent-browser --session "$SESSION" snapshot -i
-agent-browser --session "$SESSION" click @e4
-agent-browser --session "$SESSION" snapshot -i
+agent-browser --config "$BROWSER" snapshot -i
+agent-browser --config "$BROWSER" click @e4
+agent-browser --config "$BROWSER" snapshot -i
 ```
 
 Stay on the isolated app. A successful page load covers only the initial page.
