@@ -14,7 +14,7 @@ rules on temporary databases.
 ```
 
 ```
-buyer on hub: HTTP 200 application/json (12 ms)
+buyer on hub: POST /orders/, endpoint save: HTTP 200 application/json (12 ms)
 {"id":"0199..."}
 body: /home/you/.local/share/moopa-verification/shop-1a2b3c4d/bodies/2.json (61 bytes)
 db: 1 row changed
@@ -40,18 +40,28 @@ see each other's rows in a result. For separate data, use separate worktrees.
 ## Requests
 
 `--as` is required, so a check never passes only because it ran as a sysadmin. `anon` is a new visitor each time.
-A path alone is a page (GET). With an endpoint it is the POST a page's `req()` makes. Give a body with `--data` (JSON,
-or `-` for standard input), or repeat `--form name=value` for a form post.
+As with a page's `req()`, a request without a body is a GET and one with a body is a POST, whichever endpoint it names.
+Give a body with `--data` (JSON, or `-` for standard input), or repeat `--form name=value` for a form post. For a POST
+with nothing to say, give `--data '{}'`. The first line printed shows the method and the endpoint that ran.
 
 - `--app <name>` sends it to another app, signing the actor in there first. Profiles belong to one app.
 - `--reset` restores the seed first. `--no-diff` leaves out the rows.
-- Redirects are shown, not followed. The exit code is 1 when the answer is a 5xx or there is none.
+- Redirects are shown, not followed. The exit code is 1 when the answer is a 5xx, when there is none, and when a named
+  actor is sent to sign in (or gets a 401), as the check then didn't run as that person. A refusal such as a 409 or 422
+  is an answer: check for it. Nothing is ever sent twice.
 - Long answers are cut short. The `body:` file has all of it, for the last 20 answers.
+- Values named as credentials (a password, token, key, cookie or device id, in rows, JSON, forms, addresses or error text)
+  print as `[hidden]`, as do the stack's own keys and session cookies. A secret under an ordinary name can't be
+  recognised. The `body:` file and `verify sql` show everything.
 
 The rows are the net change since just before the request, from a journal that triggers keep. Cascades and changes made
-by triggers are included. Rolled-back work is not. An update that writes the same values says so. Work an app does in the
-background, such as writing `moo_error_log`, can land in the same list or in the next one. Sessions and sign-in requests
-aren't recorded, and columns that hold credentials print as `[hidden]`.
+by triggers are included. Rolled-back work is not. An update that writes the same values says so, and a row deleted and
+inserted again is one change. Equal rows of a table without a primary key are counted one by one. Two things are said
+rather than guessed: a truncation, whose rows aren't listed, and a table whose writes don't follow from one another.
+
+The list is everything committed between the request and the end of its answer, whoever wrote it. So it can include a
+browser's or a background job's work, and it misses what the request's own background work (a `cfthread`) commits
+later. Look for that with `verify sql`. Sessions and sign-in requests aren't recorded.
 
 ## Pages in a browser
 
@@ -61,18 +71,27 @@ aren't recorded, and columns that hold credentials print as `[hidden]`.
 ./code/moopa/scripts/verify look /orders/ --as buyer --width 390
 ```
 
-It signs the browser in with the session `try` uses, then prints where the page ended up, console errors, uncaught page
-errors, requests to the stack that answered 4xx or 5xx, and whether the page scrolls sideways and what sticks out. Any
-of those makes the exit code 1. Hosts outside the stack that a page asked for, such as an icon or font service, are
-listed apart and don't. It also saves a screenshot and prints its path.
+It starts a fresh browser with the session `try` uses, then prints where the page ended up and:
+
+- console errors and uncaught page errors
+- requests to the stack that answered 4xx or 5xx, or never answered
+- requests to a `localhost` address that isn't one of the stack's apps, such as one missing the port
+- sideways scrolling of the document or of the shell that holds Moopa's pages, and what sticks out. A table or other
+  part that scrolls by itself is fine.
+
+Any of those makes the exit code 1. So does `INCONCLUSIVE`: a named actor was sent to sign in, the page was still
+loading after 10 seconds, or the browser didn't answer. The page wasn't checked, and that isn't a pass. A page that
+polls without a pause is always inconclusive. `anon` ending at `/login/` is an answer. Hosts outside the stack, such as
+an icon or font service, aren't reachable and are listed apart. A screenshot is saved and its path printed.
 
 - `--width` is 1280 (the default) or 390. `--app` is as for `try`.
-- The browser stays open for `agent-browser --session <name>`, which `look` prints, to click through the page. Each actor
-  on each app has a browser of its own. `--close` closes it afterwards, and `down` closes them all.
-- `reset` leaves the browser signed in. A reseed makes new sessions, and a session lasts about 30 minutes: `look` again
-  to sign the browser back in.
-- The browser runs on your machine, not on the stack's closed network. `look` allows it only the stack's own hosts,
-  which is an added safeguard and not an operating system firewall. Don't open other sites in that session.
+- The browser stays open to click through the page. `look` prints the command to go on with,
+  `agent-browser --config <file>`. Keep its `--config`: it names the session and holds its limits. Each actor on each app
+  has a browser of its own, which the next `look` replaces. `--close` closes it afterwards, and `down` closes them all.
+- `reset` and `reseed` sign the open browsers in again on the restored database, with the roles it gives them. The page
+  on show isn't reloaded.
+- The browser runs on your machine, not on the stack's closed network. It reaches only the stack's gateway, as its proxy,
+  and only the stack's hosts (`--allowed-domains`). Those are added safeguards and not an operating system firewall.
 
 ## What an edit does
 
@@ -86,6 +105,9 @@ The next command compares the files with the last ones it ran and does only what
 | A route file added, removed or renamed; anything in a `tables` folder; `config/sql/`; the fixture; the cast | A reseed, which says so and discards rows changed since |
 | The apps or the database image | It asks for `verify up` |
 | The Dockerfile or what it installs | Nothing until `verify up`, which builds with Docker's cache |
+
+The message says which kind of file caused a reseed. If only some apps could be re-initialised, the next command does all
+of them again, even when the edit has been taken back.
 
 A reseed always starts from an empty database: the initial SQL, the schema, a restart, every app started, then the
 fixture once. It fails unless the schema preview then says `NOTHING TO DEPLOY`. The result is copied to a second
@@ -130,7 +152,12 @@ route file.
 
 - **`fixture_setting`** names a second setting to turn on, for a fixture that still checks for its own.
 
-Keep the file, and Moopa's `scripts`, `docs` and `.agents`, out of the image with `.dockerignore`.
+Before building, `verify` checks that Docker would not be sent an environment file (`.env`, `.env.local`,
+`production.env` and the like, but not `.env.example`) from anywhere in the project. If it would, the command names the
+file and stops. `.dockerignore` decides, or `Dockerfile.dockerignore`, which replaces it. A plain `.env` line covers the
+project's root only: write `**/.env*`.
+
+Keep the settings file, and Moopa's `scripts`, `docs` and `.agents`, out of the image with `.dockerignore`.
 
 ## What it runs, and its limits
 
@@ -138,14 +165,16 @@ Keep the file, and Moopa's `scripts`, `docs` and `.agents`, out of the image wit
   storage, email or other API can be reached. A small Caddy container joins that network to one port on `127.0.0.1`.
   Every app is at `http://<app>.localhost:<port>/`, which browsers treat as secure, so `Secure` cookies work.
 - `code/` is mounted read-only. The project's `.env` is never read, and a tree with an environment file inside `code/` is
-  refused. Settings an app needs from `.env` are not there.
-- Only a local Docker engine is used. A remote `DOCKER_HOST` or context is refused, a selected remote builder is ignored,
-  and nothing runs when `APP_ENVIRONMENT` is `production` or `staging`.
+  refused, as is a link that is broken or leads outside it. Settings an app needs from `.env` are not there.
+- Only a local Docker engine and its own builder are used. A remote `DOCKER_HOST` or context is refused, a selected remote
+  builder is ignored, there is no other builder to fall back on, and nothing runs when `APP_ENVIRONMENT` is `production` or `staging`.
 - Cookies, generated passwords and answers are in `~/.local/share/moopa-verification/<stack>`, readable only by
   you. Anyone who can use Docker can also read a container's settings.
 - The engine runs in development mode, as a local stack does. For the production mode a hosted app runs in, check the
   commit with [`disposable.py`](disposable.md).
 - The database is in memory. After Docker restarts, `verify up` rebuilds it.
+- Containers, networks and folders are changed only when they are labelled as this worktree's. Anything else with the
+  stack's name, such as a `disposable.py` run, is left alone and named.
 - `down` refuses a stack that anything else is attached to, such as a preview adapter, and says what.
 
 If a file can't be read by the engine's user, the command names it. On Linux, `verify up` then runs the engine as you.

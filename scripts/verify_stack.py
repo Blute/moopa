@@ -10,15 +10,17 @@ from http.cookiejar import DefaultCookiePolicy, LWPCookieJar
 import ipaddress
 import json
 import os
+import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import Request
 
 from disposable import LABEL, ROOT, Run, Session, command, docker, hub_env
@@ -29,7 +31,6 @@ DATABASE_IMAGE = "postgres:18"
 KEYS = ("gateway", "hub", "db")
 # A stack made by another revision of this file is rebuilt, never guessed at.
 TOOL = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-SECRET_FILES = {".env", "production.env", "secrets.env"}
 ENGINE_UID = 65532
 BODY_LIMIT, ROW_LIMIT, VALUE_LIMIT = 4000, 40, 80
 # What an edit needs before the next request can see it, from least to most.
@@ -38,17 +39,36 @@ DEFAULTS = {
     "database_image": DATABASE_IMAGE, "fixture": None, "fixture_setting": None, "apps": ["hub"],
     "cast": {"admin": {"app": "hub", "email": "admin@example.com"}},
 }
-# Columns that hold credentials or a session, even synthetic ones, stay out of printed rows.
-HIDDEN = re.compile(r"token|secret|password|cookie|device_id|signing_key|(^|_)(auth|session_scope|"
-                    r"cgi_scope|request_scope|form_scope)$")
+# Names that hold credentials or a session. Their values, even synthetic ones, are never printed.
+CREDENTIAL = (r"token|secret(?!ar)|passw(?:or)?d|passphrase|cookie|credential|device_?id|cfid|"
+              r"(?:api|private|access|signing|deploy|init)[_-]?key")
+HIDDEN = re.compile(CREDENTIAL + r"|(^|_)(auth|authorization|otp|(session|cgi|request|form)_scope)$", re.I)
+CREDENTIAL_TEXT = [(re.compile(pattern, re.I | re.S), shown) for pattern, shown in (
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", "[hidden]"),
+    (r"\beyJ[\w-]+\.[\w-]+\.[\w-]*", "[hidden]"),
+    (r"\b(bearer\s+)[\w.~+/=-]{8,}", r"\1[hidden]"),
+    (r"(\b(?:set-)?cookie|\bauthorization)(\s*:\s*)[^\r\n]+", r"\1\2[hidden]"),
+    (r"(://)[^/\s:@]+:[^/\s@]+@", r"\1[hidden]@"),
+    (r"([?&](?:amp;)?(?:t|key|sig|signature|deploy|[\w-]*(?:" + CREDENTIAL + r")[\w-]*)=)[^&\"'\s<>]+", r"\1[hidden]"),
+    # name=value, name: value and "name": "value", but not a parser's "unexpected token: x"
+    (r"((?<!unexpected )\b[\w.-]*(?:" + CREDENTIAL + r")[\w.-]*\\*[\"']?\s*[:=]\s*)"
+     r"(?!\[hidden\])(?:\\+\"[^\"]*\"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;&<>{}\[\]]+)", r"\1[hidden]"),
+)]
+FIELD = re.compile(r"<(?:input|meta|button|option)\b[^>]*>", re.I)
 
-# Run in the page: how far it scrolls sideways, and the outermost elements that stick out.
-OVERFLOW = """JSON.stringify((() => {
-    const width = document.documentElement.clientWidth;
-    const out = [...document.body.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > width + 1);
-    return { url: location.href, title: document.title, width, scroll: document.documentElement.scrollWidth,
-             wide: out.filter(e => !out.includes(e.parentElement)).slice(0, 5).map(e =>
-                 e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].map(c => '.' + c).join('')) };
+# Run in the page. The document, or the shell that scrolls Moopa's pages, may be wider than it shows; then the
+# outermost elements that stick out of it, leaving out what a scroller of the page's own holds.
+PAGE = """JSON.stringify((() => {
+    const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].map(c => '.' + c).join('');
+    const boxes = [document.documentElement, ...document.querySelectorAll('.moo-shell-content')];
+    return { url: location.href, title: document.title, boxes: boxes.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => {
+        const edge = b.getBoundingClientRect().left + b.clientLeft + b.clientWidth + 1;
+        const held = e => { for (let p = e.parentElement; p && p !== b; p = p.parentElement)
+            if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
+        const out = [...b.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > edge && !held(e));
+        return { name: name(b), width: b.clientWidth, scroll: b.scrollWidth,
+                 wide: out.filter(e => !out.includes(e.parentElement)).slice(0, 5).map(name) };
+    }) };
 })())"""
 
 JOURNAL = """
@@ -79,9 +99,10 @@ BEGIN
         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition
           AND c.relname NOT IN ('cf_session_data_rcfml', 'spatial_ref_sys', 'moo_signin_request')
     LOOP
-        EXECUTE format('CREATE TRIGGER moopa_verify_rows AFTER INSERT OR UPDATE OR DELETE ON %s
+        -- Triggers fire in order of name: before a project's own, whose changes to the same row then follow this one.
+        EXECUTE format('CREATE TRIGGER "0_moopa_verify_rows" AFTER INSERT OR UPDATE OR DELETE ON %s
             FOR EACH ROW EXECUTE FUNCTION moopa_verify.record(%s)', t.name, coalesce(t.pk, ''));
-        EXECUTE format('CREATE TRIGGER moopa_verify_truncate AFTER TRUNCATE ON %s
+        EXECUTE format('CREATE TRIGGER "0_moopa_verify_truncate" AFTER TRUNCATE ON %s
             FOR EACH STATEMENT EXECUTE FUNCTION moopa_verify.record()', t.name);
     END LOOP;
 END $$;
@@ -195,6 +216,56 @@ def read_settings(worktree):
     return settings
 
 
+def is_environment_file(name):
+    name = name.lower()
+    return ((name in (".env", ".envrc") or name.startswith(".env.") or name.endswith(".env"))
+            and not re.search(r"\.(example|sample|template|dist)\b", name))
+
+
+def read_ignore(worktree):
+    """The build's ignore rules as [(excludes, pattern)]. A Dockerfile's own ignore file replaces the usual one."""
+    file = next((file for file in (worktree / "Dockerfile.dockerignore", worktree / ".dockerignore")
+                 if file.exists()), None)
+    rules = []
+    for line in file.read_text(encoding="utf-8-sig").splitlines() if file else []:
+        text = "" if line.startswith("#") else line.strip()
+        excludes = not text.startswith("!")
+        text = posixpath.normpath(text.lstrip("!").strip() or ".").lstrip("/")
+        if text in ("", "."):
+            continue
+        pattern = ""
+        for part in re.findall(r"\*\*/?|\\.|\[[^\]]*\]|.", text):
+            pattern += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(part) or (
+                part if part[0] == "[" and len(part) > 2 else re.escape(part[-1]))
+        rules.append((excludes, re.compile(pattern + r"(?:/.*)?", re.S)))
+    return rules
+
+
+def check_context(worktree):
+    """Refuse to build while Docker would be sent an environment file, wherever it is."""
+    rules = read_ignore(worktree)
+
+    def ignored(path):
+        return next((excludes for excludes, pattern in reversed(rules) if pattern.fullmatch(path)), False)
+
+    prune = all(excludes for excludes, _ in rules)
+    for folder, folders, names in os.walk(worktree):
+        here = Path(folder).relative_to(worktree)
+        folders[:] = [name for name in folders if name != ".git" and not (prune and ignored((here / name).as_posix()))]
+        for name in names:
+            path = (here / name).as_posix()
+            if is_environment_file(name) and not ignored(path):
+                raise Problem(f"Refusing to build: Docker would be sent {path}. Add **/.env* to "
+                              + ("Dockerfile.dockerignore, which replaces .dockerignore."
+                                 if (worktree / "Dockerfile.dockerignore").exists() else ".dockerignore."))
+
+
+def check_link(path, inside, why):
+    target = Path(os.path.realpath(path))
+    if os.path.isabs(os.readlink(path)) or not target.exists() or not target.is_relative_to(inside):
+        raise Problem(f"{path} is a link that is broken, absolute or leads outside {inside}. {why}")
+
+
 def needs(path, existed, exists):
     """What a changed file (a path from the project root) needs before the next request."""
     name = PurePosixPath(path)
@@ -208,6 +279,17 @@ def needs(path, existed, exists):
             return RESEED
         return RESEED if "routes" in folders and not (existed and exists) else INIT
     return INIT if name.suffix == ".json" and "_static" not in folders else NOTHING
+
+
+def reason(paths):
+    """Why the database is rebuilt, by the kind of file that changed."""
+    kinds = {}
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        kinds.setdefault("SQL" if path.endswith(".sql") else "table definitions" if any(
+            part.startswith("tables") for part in parts) else "routes added or removed", []).append(path)
+    return "; ".join(f"{kind}: {', '.join(names[:3])}" + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+                     for kind, names in kinds.items())
 
 
 def available_subnets():
@@ -239,6 +321,14 @@ def locked(worktree):
 # ---------------------------------------------------------------------------- requests
 
 
+def read_jar(path):
+    """Cookies as a browser would send them: it treats http://*.localhost as trustworthy, Secure ones included."""
+    jar = LWPCookieJar(str(path) if path else None, policy=DefaultCookiePolicy(secure_protocols=("http", "https")))
+    if path and path.exists():
+        jar.load(ignore_discard=True, ignore_expires=True)
+    return jar
+
+
 class Visitor(Session):
     """A Session that talks to one app through the stack's gateway, as a browser on this machine would."""
 
@@ -246,11 +336,7 @@ class Visitor(Session):
         self.port = stack.state["port"]
         self.host = f"{app}.localhost:{self.port}"
         self.origin = "http://" + self.host
-        # Browsers treat http://*.localhost as trustworthy and send it Secure cookies.
-        self.cookies = LWPCookieJar(str(jar) if jar else None,
-                                    policy=DefaultCookiePolicy(secure_protocols=("http", "https")))
-        if jar and jar.exists():
-            self.cookies.load(ignore_discard=True, ignore_expires=True)
+        self.cookies = read_jar(jar)
         self.started, self.timeout = False, timeout
         self.headers = Message()
 
@@ -280,8 +366,9 @@ class Visitor(Session):
             headers["Cookie"] = exchange.get_header("Cookie")
         # Not every resolver knows *.localhost, so the connection names the address itself.
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
+        self.method = "GET" if data is None else "POST"
         try:
-            connection.request("GET" if data is None else "POST", path,
+            connection.request(self.method, path,
                                None if data is None else data.encode(), headers)
             response = connection.getresponse()
             body = response.read()
@@ -310,7 +397,7 @@ class Stack(Run):
         self.ids, self.state = {}, {}
         if (self.path / "state.json").is_file():
             state = json.loads((self.path / "state.json").read_text())
-            self.state = state if state.get("tool") == TOOL else {}
+            self.state = state if state.get("tool") == TOOL else {"browsers": state.get("browsers", {})}
 
     def save_state(self, **changes):
         self.state |= changes | {"tool": TOOL}
@@ -328,9 +415,10 @@ class Stack(Run):
 
     def _network(self):
         if "network" not in self.ids:
-            network, _, identity = docker("network", "inspect", "-f", '{{.Id}} {{.Internal}} {{index .Labels "'
-                                          + LABEL + '"}}', self.name).partition(" ")
-            if identity != "true " + self.name:
+            network, _, identity = docker(
+                "network", "inspect", "-f", f'{{{{.Id}}}} {{{{.Internal}}}} {{{{index .Labels "{LABEL}"}}}} '
+                f'{{{{index .Labels "{WORKTREE}"}}}}', self.name).partition(" ")
+            if identity != f"true {self.name} {self.worktree}":
                 raise Problem(f"Docker's network {self.name} isn't this stack's. Inspect it before going on.")
             self.ids["network"] = network
         return self.ids["network"]
@@ -347,8 +435,32 @@ class Stack(Run):
         allowed = {quiet(self._network) or ""}
         if key == "gateway":
             allowed.add(docker("network", "inspect", "-f", "{{.Id}}", "bridge"))
-        if found["Config"]["Labels"].get(LABEL) != self.name or not attached - {""} <= allowed:
+        labels = found["Config"]["Labels"]
+        if (labels.get(LABEL), labels.get(WORKTREE)) != (self.name, str(self.worktree)) or (
+                not attached - {""} <= allowed):
             raise Problem(f"The container {self.name}-{key} isn't this stack's. Inspect it before going on.")
+
+    def check_owner(self):
+        """Refuse, before anything is changed, when something else has this stack's names or folder."""
+        quiet(self._network)
+        for key in KEYS:
+            quiet(self._container, key)
+        label = quiet(docker, "image", "inspect", "-f", f'{{{{index .Config.Labels "{LABEL}"}}}}', self.tag)
+        if label not in (None, self.name):
+            raise Problem(f"The image {self.tag} isn't this stack's. Inspect it before going on.")
+        self.check_folder()
+
+    def check_folder(self):
+        if not os.path.lexists(self.path):
+            return
+        owner = None
+        if self.path.is_dir() and not self.path.is_symlink():
+            with suppress(OSError, ValueError):
+                owner = json.loads((self.path / "state.json").read_text()).get("worktree")
+            if not set(os.listdir(self.path)) - {"state.new"}:  # Interrupted before it was first saved.
+                owner = str(self.worktree)
+        if owner != str(self.worktree):
+            raise Problem(f"{self.path} isn't this stack's. Inspect it before going on.")
 
     def running(self):
         try:
@@ -406,10 +518,11 @@ class Stack(Run):
             for name in names + folders:
                 path = here / name
                 info = path.lstat()
-                if name in SECRET_FILES:
+                if is_environment_file(name):
                     raise Problem(f"Refusing to mount {path.relative_to(self.worktree)}: "
                                   "move environment files out of ./code.")
                 if path.is_symlink():
+                    check_link(path, self.code, "The engine sees only ./code.")
                     continue
                 public = 0o005 if name in folders else 0o004
                 if not os.access(path, os.R_OK) or everyone and info.st_mode & public != public:
@@ -423,6 +536,8 @@ class Stack(Run):
                     files[str(path.relative_to(self.worktree))] = path
         for path in [*(self.worktree / "config/sql").rglob("*.sql"),
                      *([self.worktree / self.settings["fixture"]] if self.settings["fixture"] else [])]:
+            if path.is_symlink():
+                check_link(path, self.worktree, "Only the project's own SQL is run.")
             files[str(path.relative_to(self.worktree))] = path
         result = {}
         for name, path in files.items():
@@ -433,35 +548,51 @@ class Stack(Run):
                 *stamp, hashlib.sha256(path.read_bytes()).hexdigest()]
         return result
 
-    def sync(self):
-        """Bring the running stack in line with the working tree, doing no more than the edits need."""
+    def configure(self):
+        """Read the project's settings, which can't change what only verify up can change."""
         self.settings = read_settings(self.worktree)
         self.settings, had = self.wanted(), self.state["settings"]
         if any(self.settings[key] != had[key] for key in ("apps", "database_image")):
             raise Problem("config/verification.json changed the apps or the database image. Run verify up.")
+        return had
+
+    def refresh(self, level):
+        """Restart or re-initialise every app. Until all of them have, the next command does it again, even if
+        the edit that asked for it is taken back: some apps may be running it."""
+        self.save_state(pending=level)
+        if level == RESTART:
+            self.restart()
+        self.start_apps(reload=level == INIT)
+        self.save_state(pending=NOTHING)
+
+    def sync(self):
+        """Bring the running stack in line with the working tree, doing no more than the edits need."""
+        had = self.configure()
         files, before = self.scan(), self.state["files"]
         changed = [name for name in sorted(files.keys() | before.keys())
                    if files.get(name, [0])[-1] != before.get(name, [0])[-1]]
         level = max([needs(name, name in before, name in files) for name in changed], default=NOTHING)
+        if level != NOTHING:
+            self.save_state(edited=True)
+        level = max(level, self.state["pending"])
         if self.settings != had or self.state["phase"] == "seeding":
             level = RESEED
         if changed:
             time.sleep(.05)  # The engine's development mode can miss a file written an instant ago.
         if level == RESEED:
-            why = ", ".join([name for name in changed if needs(name, name in before, name in files) == RESEED][:3])
+            why = reason([name for name in changed if needs(name, name in before, name in files) == RESEED])
             if self.state["phase"] == "seeding":
                 why = "no finished seed"
             print(f"Reseeding the verification database: {why or 'config/verification.json'}", flush=True)
             self.reseed(files)
         else:
-            if level == RESTART:
-                self.restart()
             if self.state["phase"] == "restoring":
-                self.save_state(edited=self.state["edited"] or level != NOTHING)
+                self.save_state(pending=level)
+                if level == RESTART:
+                    self.restart()
                 self.reset()
             elif level != NOTHING:
-                self.save_state(edited=True)
-                self.start_apps(reload=level == INIT)
+                self.refresh(level)
                 print("Re-initialised " + ", ".join(self.settings["apps"]), flush=True)
             self.save_state(files=files)
         return level == RESEED
@@ -489,9 +620,21 @@ class Stack(Run):
     def log(self, tail):
         result = subprocess.run(["docker", "logs", "--tail", str(tail), self._container("hub")],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        text = result.stdout.decode(errors="replace")
-        for name in ("PROJECT_DSN_PASSWORD", "DEPLOY_KEY", "CLOUDFLARE_ASSETS_SIGNING_KEY_B64"):
-            text = text.replace(self.state["env"][name], "[hidden]")
+        return self.hide(result.stdout.decode(errors="replace"))
+
+    def hide(self, text):
+        """Text without anything that is, or is named as, a credential."""
+        return hide_credentials(self.hide_own(text))
+
+    def hide_own(self, text):
+        """Text without this stack's own keys and session cookies, wherever they turn up."""
+        known = [self.state["env"][name] for name in (
+            "PROJECT_DSN_PASSWORD", "DEPLOY_KEY", "CLOUDFLARE_ASSETS_SIGNING_KEY_B64")]
+        for jar in (self.path / "cookies").glob("*"):
+            known += [cookie.value for cookie in read_jar(jar)]
+        for value in known:
+            if value and len(value) >= 16:
+                text = text.replace(value, "[hidden]")
         return text
 
     def last_error(self):
@@ -559,7 +702,8 @@ class Stack(Run):
         shutil.rmtree(self.path / "seed-cookies", ignore_errors=True)
         shutil.copytree(self.path / "cookies", self.path / "seed-cookies")
         self.start_apps()
-        self.save_state(phase="ready", files=files, edited=False, settings=self.settings)
+        self.save_state(phase="ready", files=files, edited=False, pending=NOTHING, settings=self.settings)
+        self.recover_browsers()
 
     def reset(self):
         self.save_state(phase="restoring")
@@ -567,8 +711,9 @@ class Stack(Run):
         shutil.rmtree(self.path / "cookies", ignore_errors=True)
         shutil.copytree(self.path / "seed-cookies", self.path / "cookies")
         # Routes and endpoints registered since the seed was made aren't in it: the apps register them again.
-        self.start_apps(reload=self.state["edited"])
-        self.save_state(phase="ready")
+        self.start_apps(reload=self.state["edited"] or self.state["pending"] != NOTHING)
+        self.save_state(phase="ready", pending=NOTHING)
+        self.recover_browsers()
 
     # -------------------------------------------------------------- people
 
@@ -593,8 +738,14 @@ class Stack(Run):
     # -------------------------------------------------------------- containers
 
     def build(self, fresh):
+        # The local engine's own builder. It alone knows Dockerfile.dockerignore, and there is no fallback.
+        builder = quiet(docker, "buildx", "inspect", os.environ["BUILDX_BUILDER"]) or ""
+        if not re.search(r"^Driver:\s+docker$", builder, re.M):
+            raise Problem("Docker's own local builder isn't available. verify needs Docker Buildx and builds nowhere else.")
+        check_context(self.worktree)
         print("Building the project's image", flush=True)
-        result = subprocess.run(["docker", "build", "--tag", self.tag, "--label", LABEL + "=" + self.name,
+        result = subprocess.run(["docker", "build", "--file", str(self.worktree / "Dockerfile"),
+                                 "--tag", self.tag, "--label", LABEL + "=" + self.name,
                                  *(["--no-cache"] if fresh else []), str(self.worktree)], capture_output=True)
         if result.returncode:
             raise Problem("docker build failed:\n" + "\n".join(
@@ -628,7 +779,8 @@ class Stack(Run):
                                               "exec caddy run --config /tmp/gateway.json"])
                 return self.save_state(port=port)
             except RuntimeError:  # Something else took the port first.
-                quiet(docker, "rm", "-fv", f"{self.name}-gateway")
+                if quiet(self._container, "gateway"):
+                    docker("rm", "-fv", self.ids.pop("gateway"))
         raise Problem("The gateway didn't start.")
 
     def start_hub(self, image):
@@ -657,6 +809,7 @@ class Stack(Run):
 
     def up(self, *, rebuild, empty, subnet):
         self.settings = read_settings(self.worktree)
+        self.check_owner()
         for image in (self.settings["database_image"], GATEWAY_IMAGE):
             if quiet(docker, "image", "inspect", "-f", "{{.Id}}", image) is None:
                 if image not in (DATABASE_IMAGE, GATEWAY_IMAGE):  # Its name may only mean something on this machine.
@@ -682,19 +835,18 @@ class Stack(Run):
             if empty != self.state["empty"]:
                 self.save_state(empty=empty, phase="seeding")
             if image != old or user != self.state["user"]:
+                self.save_state(pending=max(INIT, self.state["pending"]))
                 docker("rm", "-fv", self._container("hub"))
                 del self.ids["hub"]
                 self.start_hub(image)
                 self.wait()
-                if not self.sync():
-                    self.start_apps()
-            else:
-                self.sync()
+            self.sync()
         else:
             user = self.state["user"]
             self.remove()
             password, key = secrets.token_hex(32), secrets.token_hex(32)
-            self.save_state(worktree=str(self.worktree), user=user, empty=empty, settings=self.settings)
+            self.save_state(worktree=str(self.worktree), user=user, empty=empty, settings=self.settings,
+                            pending=NOTHING)
             self.create_network(subnet)
             self.start_gateway()
             address = "http://{}.localhost:" + str(self.state["port"])
@@ -722,6 +874,7 @@ class Stack(Run):
 
     def owned(self):
         """This stack's containers, after checking that nothing else is labelled or attached as part of it."""
+        self.check_folder()
         ids = docker("ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={self.name}").split()
         found = {c["Name"].lstrip("/"): c for c in json.loads(docker("container", "inspect", *ids))} if ids else {}
         ours = {}
@@ -743,12 +896,13 @@ class Stack(Run):
 
     def remove(self):
         ours = self.owned()
-        self.close_browsers()
+        for session in list(self.state.get("browsers", {})):
+            self.close_browser(session)
         for cid in ours.values():
             docker("rm", "-fv", cid)
         if quiet(self._network):
             docker("network", "rm", self._network())
-        if self.path.is_dir() and not self.path.is_symlink():
+        if self.path.is_dir():  # check_folder() has seen that it is this stack's, and no link.
             shutil.rmtree(self.path)
         self.ids, self.state = {}, {}
 
@@ -770,22 +924,7 @@ class Stack(Run):
                              WHERE cfid = '{session}' AND expires_at > extract(epoch FROM now())""") != "0":
                 return visitor
             print(f"{actor}'s session had run out; signed in again")
-        visitor = self.sign_in(actor, app)
-        self.keep_session(visitor)
-        return visitor
-
-    def keep_session(self, visitor):
-        """Add a session made since the seed to it, so a reset leaves it, and a browser using it, signed in."""
-        session = next(c.value for c in visitor.cookies if c.name == "CFID").replace("'", "")
-        row = self.psql(f"""SELECT format('INSERT INTO cf_session_data_rcfml (cfid, app_name, expires_at, data)
-            VALUES (%L, %L, %L, %L);', cfid, app_name, expires_at, data)
-            FROM cf_session_data_rcfml WHERE cfid = '{session}'""")
-        self.psql("ALTER DATABASE seed ALLOW_CONNECTIONS true", "postgres")
-        try:
-            self.psql(row, "seed")
-        finally:
-            self.psql("ALTER DATABASE seed ALLOW_CONNECTIONS false", "postgres")
-        shutil.copy2(visitor.cookies.filename, self.path / "seed-cookies")
+        return self.sign_in(actor, app)
 
     def journal(self, since):
         return json.loads(self.psql(f"""SELECT coalesce(json_agg(c ORDER BY c.id), '[]')
@@ -809,7 +948,6 @@ class Stack(Run):
         visitor = self.visitor(actor, app)
         if endpoint:
             path += ("&" if "?" in path else "?") + urlencode({"X-Endpoint": endpoint})
-            obj = {} if obj is None and form is None else obj
         since = int(self.psql("SELECT coalesce(max(id), 0) FROM moopa_verify.change_log"))
         started = time.monotonic()
         status, body = visitor.request(path, form=form, obj=obj)
@@ -826,33 +964,104 @@ class Stack(Run):
                     break
                 time.sleep(.05)
                 changes = self.journal(since)
-        self.report(visitor, actor, app, status, body, elapsed)
+        self.report(visitor, actor, app, path, status, body, elapsed)
         if status == 500:
-            print(f"error: {failure['message']}\n  at {failure['line']}" if failure and failure["message"]
+            print(self.hide(f"error: {failure['message']}\n  at {failure['line']}") if failure and failure["message"]
                   else "The engine's last logged error: " + self.last_error())
+        signed_out = actor != "anon" and is_login(visitor.redirect, status) and not is_login(path)
+        if signed_out:
+            print(f"NOT CHECKED as {actor}: the app asked them to sign in, so their session has ended. "
+                  "verify reset puts it back.")
         if diff:
-            print_changes(changes)
-        return 1 if status >= 500 else 0
+            print(self.hide_own(describe_changes(changes)))
+        return 1 if status >= 500 or signed_out else 0
 
     # -------------------------------------------------------------- one page in a browser
 
-    def browser(self, session, steps):
-        """Run steps in one named agent-browser session, which stays open between commands. They go in on
-        standard input, as they carry the actor's cookies."""
-        settings = self.path / "browser.json"  # Nobody's own profile, saved state or remote browser.
-        settings.write_text("{}")
-        env = {name: value for name, value in os.environ.items()
-               if not name.startswith("AGENT_BROWSER_") or name == "AGENT_BROWSER_EXECUTABLE_PATH"}
-        result = subprocess.run(
-            ["agent-browser", "--config", str(settings), "--session", session, "--json", "--allowed-domains",
-             ",".join(f"{app}.localhost" for app in self.settings["apps"]), "batch"],
-            input=json.dumps(steps), text=True, capture_output=True, env=env)
+    def agent_browser(self, session, *args, steps=None):
+        """agent-browser's JSON answer, or None. It gets none of the caller's own browser or proxy settings, and
+        steps go in on standard input, as they carry an actor's cookies."""
+        env = {name: value for name, value in os.environ.items() if name.startswith(("LC_", "XDG_")) or name in (
+            "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "DISPLAY", "WAYLAND_DISPLAY",
+            "AGENT_BROWSER_EXECUTABLE_PATH")}
         try:
-            answers = json.loads(result.stdout)
-            assert len(answers) == len(steps)
-            return answers
-        except (ValueError, TypeError, AssertionError):
-            raise Problem("agent-browser didn't answer. Check it with agent-browser doctor.") from None
+            result = subprocess.run(
+                ["agent-browser", "--config", str(self.browser_settings(session)), "--json", *args],
+                input=json.dumps(steps) if steps else None, text=True, capture_output=True, env=env, timeout=90)
+            return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+
+    def browser_settings(self, session, limits=None):
+        """The settings file for every command to a session, also after look: a command without it would start the
+        browser again without its limits."""
+        folder = self.path / "browsers"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        file = folder / f"{(session or '-').removeprefix(self.name + '-')}.json"
+        if limits or not file.exists():
+            file.write_text(json.dumps(({"session": session} if session else {}) | (limits or {})))
+        return file
+
+    def in_browser(self, session, steps):
+        answers = self.agent_browser(session, "batch", steps=steps)
+        if not isinstance(answers, list) or len(answers) != len(steps):
+            raise Problem("INCONCLUSIVE: agent-browser didn't answer in time. Check it with agent-browser doctor.")
+        for step, answer in zip(steps, answers):
+            if step[0] == "cookies" and not answer.get("success"):
+                raise Problem("INCONCLUSIVE: the browser didn't take the actor's session.")
+        return answers
+
+    def cookie_steps(self, visitor):
+        steps = [["cookies", "clear"]]
+        for cookie in visitor.cookies:
+            extra = {name.lower(): value for name, value in cookie._rest.items()}
+            steps.append(["cookies", "set", cookie.name, cookie.value, "--url", visitor.origin, "--path", cookie.path,
+                          *(["--secure"] if cookie.secure else []), *(["--httpOnly"] if "httponly" in extra else []),
+                          *(["--sameSite", extra["samesite"]] if extra.get("samesite") else []),
+                          *(["--expires", str(cookie.expires)] if cookie.expires else [])])
+        return steps
+
+    def open_browsers(self):
+        """The names of the sessions open now, or None when agent-browser's list can't be read."""
+        listed = self.agent_browser(None, "session", "list")
+        try:
+            return set(listed["data"]["sessions"])
+        except (KeyError, TypeError):
+            return None
+
+    def stop_browser(self, session):
+        # Closing a session that isn't open starts one, and one that is still closing refuses the next command.
+        if session in (self.open_browsers() or {session}):
+            self.agent_browser(session, "close")
+        deadline = time.monotonic() + 5
+        while session in (self.open_browsers() or ()) and time.monotonic() < deadline:
+            time.sleep(.05)
+
+    def close_browser(self, session):
+        """Close a browser look opened: one recorded under exactly the name this stack gives it."""
+        browsers = self.state.get("browsers", {})
+        if session == f"{self.name}-{'-'.join(browsers.get(session, []))}":
+            self.stop_browser(session)
+            self.save_state(browsers={name: who for name, who in browsers.items() if name != session})
+
+    def recover_browsers(self):
+        """Give each open browser its actor's session in the database as it now is. The one it had may have been
+        made since the seed, and is then gone."""
+        browsers = self.state.get("browsers", {})
+        if not browsers:
+            return
+        running = self.open_browsers()
+        if running is None:
+            return print("Couldn't tell which browsers are open. Run look again to sign one in.")
+        for session, (app, actor) in browsers.items():
+            if session not in running:
+                self.close_browser(session)
+            elif actor != "anon":
+                try:
+                    self.in_browser(session, self.cookie_steps(self.visitor(actor, self.choose(actor, app))))
+                except Problem as problem:
+                    self.close_browser(session)
+                    print(f"Closed the browser of {actor} on {app}: {problem}")
 
     def look(self, path, *, actor, app, width, close):
         if not shutil.which("agent-browser"):
@@ -864,49 +1073,41 @@ class Stack(Run):
         address = visitor.origin + visitor.encode(path)
         session = f"{self.name}-{app}-{actor}"
         picture = self.path / f"{app}-{actor}-{width}.png"
-        cookies = [["cookies", "set", cookie.name, cookie.value, "--url", visitor.origin, "--httpOnly", "--secure",
-                    "--sameSite", "Lax"] for cookie in visitor.cookies]
-        steps = [["open"], ["set", "viewport", str(width), "844" if width < 600 else "800"], ["cookies", "clear"],
-                 *cookies, ["console", "--clear"], ["network", "requests", "--clear"], ["errors"],
-                 ["open", address], ["wait", "--load", "networkidle"], ["eval", OVERFLOW],
-                 ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]]
-        answers = self.browser(session, steps)
-        before, opened, idle, page, shot, console, errors, network = answers[-8:]
+        self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
+        # The only way out is the stack's gateway, whatever address is asked for.
+        self.browser_settings(session, {
+            "proxy": f"http://127.0.0.1:{self.state['port']}", "proxyBypass": "<-loopback>",
+            "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
+        self.stop_browser(session)  # Nothing an earlier page cached, stored or left running counts.
+        answers = self.in_browser(session, [
+            ["set", "viewport", str(width), "844" if width < 600 else "800"], *self.cookie_steps(visitor),
+            ["open", address], ["wait", "--load", "networkidle", "--timeout", "10000"], ["eval", PAGE],
+            ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]])
         if close:
-            self.browser(session, [["close"]])
-        failed = next((answer for answer in [*answers[:-7], opened, page, console, errors, network]
-                       if not answer["success"]), None)
-        if failed and failed["command"][0] == "cookies":
-            raise Problem("The browser didn't take the actor's session.")
+            self.close_browser(session)
+        opened, idle, page, shot, console, errors, network = answers[-7:]
+        failed = next((answer for answer in (opened, page, console, errors, network) if not answer["success"]), None)
         if failed:
-            raise Problem(f"The browser couldn't {' '.join(failed['command'][:2])[:100]}: "
-                          + hide_tokens(str(failed.get("error")))[:300])
+            raise Problem(f"INCONCLUSIVE: the browser couldn't {failed['command'][0]} the page: "
+                          + self.hide(str(failed.get("error")))[:300])
         page = json.loads(page["result"]["result"])
-        ours = {f"http://{name}.localhost:{self.state['port']}" for name in self.settings["apps"]}
-        problems, outside = [], set()
-        for message in console["result"]["messages"]:
-            if message["type"] == "error":
-                problems.append("console: " + message["text"])
-        # errors --clear leaves them in place, so earlier pages' errors are skipped by number.
-        problems += ["page error: " + error["text"]
-                     for error in errors["result"]["errors"][len(before["result"]["errors"]):]]
-        for request in network["result"]["requests"]:
-            parts = urlsplit(request["url"])
-            status = request.get("status")
-            if f"{parts.scheme}://{parts.netloc}" in ours:
-                if status and status >= 400:
-                    problems.append(f"HTTP {status}: {request['method']} {request['url']}")
-            elif parts.scheme in ("http", "https", "ws", "wss") and (not status or status >= 400):
-                outside.add(parts.netloc)
-        if page["scroll"] > page["width"]:
-            problems.append(f"scrolls sideways: {page['scroll']}px of content in {page['width']}px"
-                            + (f", from {', '.join(page['wide'])}" if page["wide"] else ""))
-        print(f"{actor} on {app} at {width}px: {hide_tokens(page['url'])} \"{page['title']}\"")
+        problems, outside = self.failed_requests(network["result"]["requests"])
+        problems = ["console: " + message["text"] for message in console["result"]["messages"]
+                    if message["type"] == "error"] + [
+                    "page error: " + error["text"] for error in errors["result"]["errors"]] + problems
+        problems += [f"scrolls sideways: {box['scroll']}px of content in {box['width']}px of {box['name']}"
+                     + (f", from {', '.join(box['wide'])}" if box["wide"] else "") for box in page["boxes"]]
+        unsure = []
+        if actor != "anon" and is_login(urlsplit(page["url"]).path) and not is_login(path):
+            unsure.append(f"the app asked {actor} to sign in, so this isn't the page they would see")
         if not idle["success"]:
-            print("The page was still loading when it was checked")
+            unsure.append("the page was still loading after 10 seconds")
+        print(f"{actor} on {app} at {width}px: {self.hide(page['url'])} \"{self.hide(page['title'])}\"")
+        for reason in unsure:
+            print("  INCONCLUSIVE: " + reason)
         for problem in problems:
-            print("  " + hide_tokens(problem)[:500])
-        if not problems:
+            print("  " + self.hide(problem)[:500])
+        if not problems and not unsure:
             print("  no console errors, page errors, failed requests or sideways scrolling")
         if outside:
             print("Not loaded from outside the stack: " + ", ".join(sorted(outside)))
@@ -914,24 +1115,42 @@ class Stack(Run):
             os.chmod(picture, 0o600)
             print(f"screenshot: {picture}")
         if not close:
-            print(f"Still open: agent-browser --session {session} snapshot -i")
-        return 1 if problems else 0
+            print(f"Still open: agent-browser --config {shlex.quote(str(self.browser_settings(session)))} snapshot -i")
+        return 1 if problems or unsure else 0
 
-    def close_browsers(self):
-        if not shutil.which("agent-browser"):
-            return
-        listed = quiet(command, "agent-browser", "session", "list", "--json")
-        for session in json.loads(listed)["data"]["sessions"] if listed else []:
-            if session.startswith(self.name + "-"):
-                quiet(command, "agent-browser", "--session", session, "close")
+    def failed_requests(self, requests):
+        """What the page asked for and didn't get, as (problems, hosts outside the stack)."""
+        ours = {f"{app}.localhost:{self.state['port']}" for app in self.settings["apps"]}
+        problems, outside = [], set()
+        last = {request.get("requestId"): number for number, request in enumerate(requests)}
+        for number, request in enumerate(requests):
+            parts, status = urlsplit(request["url"]), request.get("status")
+            if not status and last[request.get("requestId")] != number:
+                status = 302  # Its answer sent the browser on to the next one with the same id.
+            what = f"{request['method']} {request['url']}"
+            if parts.scheme not in ("http", "https", "ws", "wss"):
+                continue
+            if parts.path == "/favicon.ico" and status == 404:
+                continue  # Browsers ask for it whether or not the page has one.
+            if parts.netloc in ours and parts.scheme in ("http", "ws"):
+                if not status or status >= 400:
+                    problems.append(f"HTTP {status}: {what}" if status else f"no answer: {what}")
+            elif re.search(r"(^|\.)localhost$|^127\.|^::1$", parts.hostname or ""):
+                problems.append(f"wrong address, not one of this stack's apps: {what}")
+            elif not status or status >= 400:
+                outside.add(parts.netloc)
+        return problems, outside
 
-    def report(self, visitor, actor, app, status, body, elapsed):
+    def report(self, visitor, actor, app, path, status, body, elapsed):
         kind = visitor.headers.get("Content-Type", "").partition(";")[0]
-        print(f"{actor} on {app}: HTTP {status} {kind} ({elapsed * 1000:.0f} ms)")
+        # Moopa runs the endpoint a request names, or else the one named after its method.
+        endpoint = parse_qs(urlsplit(path).query).get("X-Endpoint", [visitor.method.lower()])[0]
+        print(f"{actor} on {app}: {visitor.method} {self.hide(path.partition('?')[0])}, endpoint {endpoint}: "
+              f"HTTP {status} {kind} ({elapsed * 1000:.0f} ms)")
         if visitor.headers.get("X-Refusal"):
-            print("X-Refusal: " + visitor.headers["X-Refusal"])
+            print("X-Refusal: " + self.hide(visitor.headers["X-Refusal"]))
         if visitor.location:
-            print("Location: " + hide_tokens(visitor.location))
+            print("Location: " + self.hide(visitor.location))
         if not body.strip():
             return print("(empty body)")
         folder = self.path / "bodies"
@@ -949,63 +1168,129 @@ class Stack(Run):
             if kind == "text/html":  # The head is stylesheets and scripts.
                 text = text[max(text.find("<main"), text.find("<body") if "<main" not in text else 0, 0):]
             text = re.sub(r"[ \t]*\n\s*", "\n", text).strip()
-            text = hide_tokens(text)
+            try:
+                text = self.hide_own(compact(mask(json.loads(text))))
+            except ValueError:
+                text = self.hide(text)
             print(text[:BODY_LIMIT] + (" [...]" if len(text) > BODY_LIMIT else ""))
         print(f"body: {file} ({len(body)} bytes)")
 
 
-def hide_tokens(text):
-    return re.sub(r"([?&](?:amp;)?(?:t|token|key|sig|signature)=)[^&\"'\s]+", r"\1[hidden]", text)
+def is_login(path, status=None):
+    return status == 401 or path.partition("?")[0].rstrip("/") == "/login"
+
+
+def hide_credentials(text):
+    for pattern, shown in CREDENTIAL_TEXT:
+        text = pattern.sub(shown, text)
+
+    def field(match):  # A form field or meta tag whose name says what its value is
+        tag = match[0]
+        name = re.search(r"\b(?:name|id)\s*=\s*[\"']?([^\"'\s>]+)", tag, re.I)
+        return re.sub(r"(\b(?:value|content)\s*=\s*)(\"[^\"]*\"|'[^']*'|[^\s>]+)", r"\1[hidden]", tag, flags=re.I) if (
+            name and HIDDEN.search(name[1])) else tag
+
+    return FIELD.sub(field, text)
+
+
+def mask(value, name=""):
+    """A value as it may be printed: everything under a credential's name hidden, and credentials in text."""
+    if value in (None, "") or isinstance(value, bool):
+        return value
+    if HIDDEN.search(name):
+        return "[hidden]"
+    if isinstance(value, dict):
+        return {key: mask(item, key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [mask(item) for item in value]
+    return hide_credentials(value) if isinstance(value, str) else value
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def net_changes(rows):
-    """Fold the journal into one net change per row, following a row whose key changed."""
-    entries, truncated = {}, []
+    """Fold the journal into each row's net change, as ([{table, pk, before, after}], truncated, unclear).
+
+    A row is followed by its whole contents, so it can change its key, and equal rows of a table without a key are
+    counted one by one. A key deleted and inserted again is one change. What a truncation removed isn't known row by
+    row. A table is unclear when its entries don't lead from one to the next, and then has no net changes."""
+    entries, truncated, unclear = [], [], {}
+    live, gone, held = {}, {}, {}  # by contents now, by key when deleted, by key now
+
     for row in rows:
-        table, before, after = row["table_name"], row["old_row"], row["new_row"]
+        table, pk, before, after = row["table_name"], row["pk"], row["old_row"], row["new_row"]
         if row["op"] == "TRUNCATE":
-            truncated.append(table)
+            truncated += [table] if table not in truncated else []
+            entries = [entry for entry in entries if entry["table"] != table]
+            for index in (live, gone, held):
+                for place in [place for place in index if place[0] == table]:
+                    del index[place]
             continue
 
-        def key(values):
-            return table, json.dumps({k: values.get(k) for k in row["pk"] or values}, sort_keys=True)
+        def contents(values):
+            return table, json.dumps(values, sort_keys=True)
 
-        first = before
-        if before is not None:
-            first = entries.pop(key(before), (before, None))[0]
+        def key(values):
+            return contents({name: values.get(name) for name in pk} if pk else values)
+
+        if before is None:
+            entry = gone.pop(key(after), None)
+        else:
+            same = live.get(contents(before))
+            entry = same.pop() if same else None
+            if entry is None and pk and (key(before) in held or key(before) in gone):
+                unclear[table] = True
+            elif pk:
+                held.pop(key(before), None)
+        if entry is None:
+            entry = {"table": table, "pk": list(pk or ()), "before": before, "after": None}
+            entries.append(entry)
+        entry["after"] = after
         if after is not None:
-            entries[key(after)] = (first, after)
-        elif first is not None:
-            entries[key(before)] = (first, None)
-    return entries, truncated
+            live.setdefault(contents(after), []).append(entry)
+            if pk:
+                held[key(after)] = entry
+        elif entry["before"] is not None:
+            gone[key(entry["before"])] = entry
+    return ([entry for entry in entries if entry["table"] not in unclear and (entry["before"], entry["after"]) != (None, None)],
+            truncated, list(unclear))
 
 
 def show(table, column, value):
-    if value is not None and (HIDDEN.search(column) or (table, column) == ("app_private_setting", "value")):
-        return "[hidden]"
-    text = json.dumps(value, ensure_ascii=False)
+    value = "[hidden]" if value is not None and (table, column) == ("app_private_setting", "value") else mask(value, column)
+    text = value if value == "[hidden]" else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= VALUE_LIMIT else text[:VALUE_LIMIT] + "..."
 
 
-def print_changes(rows):
-    entries, truncated = net_changes(rows)
-    print(f"db: {len(entries)} row{'' if len(entries) == 1 else 's'} changed"
-          + (f", truncated {', '.join(truncated)}" if truncated else ""))
-    for (table, key), (before, after) in list(entries.items())[:ROW_LIMIT]:
-        pk = json.loads(key)
-        name = " ".join(str(value) for value in pk.values()) if len(key) < 200 else "(no primary key)"
-        if before is None:
-            values = {k: show(table, k, v) for k, v in after.items() if v is not None and k not in pk}
-            print(f"  + {table} {name} " + "{" + ", ".join(f"{k}: {v}" for k, v in values.items()) + "}")
-        elif after is None:
-            print(f"  - {table} {name}")
+def describe_changes(rows):
+    entries, truncated, unclear = net_changes(rows)
+    lines = [f"db: {len(entries)} row{'' if len(entries) == 1 else 's'} changed"]
+    for table in truncated:
+        lines.append(f"  truncated {table}: the rows it held are gone and aren't listed")
+    for table in unclear:
+        count = sum(row["table_name"] == table for row in rows)
+        lines.append(f"  unclear {table}: {count} writes whose net change can't be told. They are in moopa_verify.change_log")
+    for entry in entries[:ROW_LIMIT]:
+        table, pk, before, after = entry.values()
+        whole = after or before
+        name = table + " " + (" ".join(show(table, column, whole[column]).strip('"') for column in pk)
+                              or "(no primary key)")
+        if before and after:
+            values = {column: f"{show(table, column, before.get(column))} -> {show(table, column, after.get(column))}"
+                      for column in after if before.get(column) != after.get(column)}
+        elif after or not pk:
+            values = {column: show(table, column, value) for column, value in whole.items()
+                      if value is not None and column not in pk}
         else:
-            values = {k: f"{show(table, k, before.get(k))} -> {show(table, k, after.get(k))}"
-                      for k in after if before.get(k) != after.get(k)}
-            print(f"  ~ {table} {name} " + ("{" + ", ".join(f"{k}: {v}" for k, v in values.items()) + "}"
-                                            if values else "(written, no net change)"))
+            values = {}
+        lines.append(f"  {'~' if before and after else '+' if after else '-'} {name}" + (
+            " {" + ", ".join(f"{column}: {value}" for column, value in values.items()) + "}" if values
+            else " (written, no net change)" if before and after else ""))
     if len(entries) > ROW_LIMIT:
-        print(f"  and {len(entries) - ROW_LIMIT} more: verify sql \"SELECT * FROM moopa_verify.change_log\"")
+        lines.append(f"  and {len(entries) - ROW_LIMIT} more: verify sql \"SELECT * FROM moopa_verify.change_log\"")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------- every stack on this machine
@@ -1145,7 +1430,7 @@ def parse(argv):
     attempt.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
     attempt.add_argument("--app", help="default: the actor's own")
     body = attempt.add_mutually_exclusive_group()
-    body.add_argument("--data", metavar="JSON", help="a JSON body, or - to read it from standard input")
+    body.add_argument("--data", metavar="JSON", help="POST this JSON body, or - to read it from standard input")
     body.add_argument("--form", action="append", metavar="K=V", help="a form field; repeat for more")
     attempt.add_argument("--reset", action="store_true", help="restore the seed first")
     attempt.add_argument("--no-diff", action="store_true", help="don't print the rows changed")
@@ -1172,9 +1457,12 @@ def parse(argv):
 
 def json_body(text):
     try:
-        return json.loads(sys.stdin.read() if text == "-" else text)
+        body = json.loads(sys.stdin.read() if text == "-" else text)
     except ValueError:
         raise Problem("--data isn't valid JSON.") from None
+    if body is None:
+        raise Problem("--data null would be sent as a GET. Leave --data out, or give '{}' for an empty POST.")
+    return body
 
 
 def form_body(fields):
@@ -1213,12 +1501,12 @@ def run(args):
             return subprocess.run(["docker", "exec", "-i", stack._container("db"), "psql", "-X", "-v",
                                    "ON_ERROR_STOP=1", "-U", "postgres", "-d", "verification"],
                                   input=query.encode()).returncode
-        stack.settings = read_settings(worktree)
         if args.command == "reseed":
+            stack.configure()
             stack.reseed(stack.scan())
         elif not stack.sync():
             if args.command == "init":
-                stack.start_apps(reload=True)
+                stack.refresh(INIT)
             else:
                 stack.reset()
         print(f"{args.command} finished in {time.monotonic() - started:.1f}s")
@@ -1227,8 +1515,8 @@ def run(args):
 def main():
     try:
         return run(parse(sys.argv[1:])) or 0
-    except (RuntimeError, ValueError) as problem:
-        print(f"verify: {problem}", file=sys.stderr)
+    except (RuntimeError, ValueError, OSError) as problem:
+        print(f"verify: {hide_credentials(str(problem))}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
