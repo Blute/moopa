@@ -15,6 +15,9 @@ pages included. No build step. Which set it is comes from `moopa.json`:
 
 Check `moopa.json` before using a style: a Pro style without a Pro kit renders nothing.
 
+For a restricted kit, check new hostnames in a browser. Confirm the stylesheet and font
+requests succeed and a known kit-only icon renders. The HTML link alone proves only configuration.
+
 ## Markup
 
 ```html

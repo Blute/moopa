@@ -37,6 +37,25 @@ formats fail closed. The second preview must return HTTP 200.
 This creates the schema only. It does not run onboarding or load
 business data. Hub restarts and must report a clean second preview.
 
+## Verify first-run onboarding
+
+For a new project that still has the setup gate, use a fresh run name and the same local images:
+
+```sh
+python3 code/moopa/scripts/disposable.py first-run onboarding \
+  --database-image example-postgres:18 --hub-image example-hub:local
+```
+
+This mode leaves the temporary database empty for Hub's own setup form. It checks the initial
+redirect, submits setup, checks anonymous access, signs in as the synthetic administrator and
+opens Hub and System → Theme. It compares the icon stylesheet links to the committed
+`moopa.json` and checks that the schema preview is clean. Use `up` for a finalised project.
+Both modes leave the run available for inspection. Neither uses a running application URL.
+
+This exercises development HTTP inside the container. To check delivery of a restricted kit,
+use a browser on an authorised target hostname. Verify the stylesheet, font and a known
+kit-only glyph after adding a hostname or changing the kit. Keep this external check out of CI.
+
 ## Exercise the application
 
 Keep the scenario and synthetic data in the project. This example assumes
