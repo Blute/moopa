@@ -641,6 +641,31 @@ async searchItems(term) {
 
 ## Returning Custom Responses
 
+### Refusals
+
+For a validation refusal, return a nonblank message the person can act on from the endpoint:
+
+```cfml
+<cfheader statuscode="422" />
+<cfheader name="X-Refusal" value="true" />
+<cfreturn { "error": "Enter a name." } />
+```
+
+In an Alpine dialog, bind the message with `x-text="error"` and clear it before retrying:
+
+```javascript
+this.error = '';
+try {
+    await req({ endpoint: 'save', body: this.form, handlesRefusals: true });
+} catch (error) {
+    this.error = reqError(error, 'Could not save the record.');
+    return;
+}
+```
+
+The optional second argument supplies fallback text. A 200 response containing
+`success: false` resolves normally, so the caller must check that result itself.
+
 ### Success/Error Object
 
 ```cfml

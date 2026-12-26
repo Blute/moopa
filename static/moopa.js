@@ -151,12 +151,13 @@ async function req({ method, route, endpoint, x_signed_route, x_signature, q, ex
     if (contentType.includes('application/json')) {
       // Preserve the HTTP status even if the error body is empty, malformed or null.
       const errorBody = await response.json().catch(() => null);
-      message = errorBody?.error || errorBody?.message || response.statusText;
+      const refusal = reqMessageText(errorBody?.error);
+      message = refusal || reqMessageText(errorBody?.message) || response.statusText;
       if (typeof errorBody?.login_route === 'string') loginRoute = errorBody.login_route.trim() || null;
       // A later server failure can retain the header. Authentication still needs a redirect.
       refusalForCaller = handlesRefusals && response.status >= 400 && response.status < 500
         && response.status !== 401 && response.headers.get('X-Refusal') === 'true'
-        && typeof errorBody?.error === 'string' && errorBody.error.trim() !== '';
+        && !!refusal;
     }
     throw new Error(JSON.stringify({ status: response.status, message: message || 'An unexpected error occurred', login_route: loginRoute }));
   } catch (error) {
@@ -174,13 +175,17 @@ async function req({ method, route, endpoint, x_signed_route, x_signature, q, ex
 }
 
 // ---------------------------------------------------------------------------------------------
+function reqMessageText(value) {
+  return typeof value === 'string' && value.trim() ? value : '';
+}
+
 // Read a req() failure for display as text in a form or dialog.
 function reqError(error, fallback = "That didn't work.") {
   try {
     const message = JSON.parse(error.message)?.message;
-    return typeof message === 'string' && message.trim() ? message : fallback;
+    return reqMessageText(message) || fallback;
   } catch {
-    return error?.message || fallback;
+    return reqMessageText(error?.message) || fallback;
   }
 }
 
