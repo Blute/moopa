@@ -29,6 +29,8 @@ the database asleep"): bots request them around the clock, and a HEAD request ru
 
 ## Running locally
 
+- **To check an edit, use [`verify`](verification-cli.md)** where the operator permits a temporary database. It runs the
+  working tree with synthetic data of its own and needs neither `make up` nor the dev database.
 - **Start with `make up` only when verifying running code**, and always stop with `make down` before finishing or
   handing off a checkout. Never use a bare `docker compose up`: `make up` makes the HTTPS certificate the browser
   trusts first. Each app runs in its own container, and Caddy routes `https://<app>.localhost/` to it.
@@ -302,7 +304,8 @@ Apply the following checks as appropriate.
 
 - Run `node --check` on modified JavaScript files.
 - If routes or page links changed, run the `route-map` check so `route_links.json` stays in step.
-- When verifying running `.cfc`, `.cfm`, or SQL changes:
+- When verifying running `.cfc`, `.cfm`, or SQL changes, `verify try` each modified route. Without a permitted
+  temporary database:
   1. Ensure the local dev database is running (`OPERATOR-RULES.md`, "Running a project locally").
   2. In a worktree without `.env`, run `node code/moopa/scripts/worktree-env.mjs` first.
   3. Start the stack with `make up`.

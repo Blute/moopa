@@ -89,7 +89,8 @@ route file.
 ```
 
 - **`database_image`** needs PostgreSQL 18, the extensions `config/sql/moopa_init.sql` creates and a
-  `uuid_generate_v7()` function, which stock `postgres:18` doesn't have. An image missing locally is pulled.
+  `uuid_generate_v7()` function, which stock `postgres:18` doesn't have. `verify` never fetches an
+  image named here: build it, or `docker pull` it, first. It fetches only the default `postgres:18` and its Caddy image.
 - **`apps`** are folders under `code/apps`, and must include `hub`. The project's `Application.cfc` must choose the app
   from the request's host and `<APP>_BASE_URL`, as Moopa Starter's does.
 - **`cast`** are the people who can be named with `--as`. The fixture gives each a profile in their app with

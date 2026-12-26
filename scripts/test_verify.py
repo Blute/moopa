@@ -187,6 +187,16 @@ class Stack(unittest.TestCase):
                                     env=os.environ | {name: value}, capture_output=True)
             self.assertEqual(result.returncode, 1)
 
+    def test_a_projects_own_database_image_is_never_fetched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = make_project(Path(temporary) / "private")
+            settings = project / "config/verification.json"
+            settings.write_text(json.dumps(json.loads(settings.read_text()) |
+                                           {"database_image": "registry.invalid/private:18"}))
+            output = verify(project, "up", ok=False)
+            self.assertIn("There is no image registry.invalid/private:18 on this machine", output)
+            self.assertNotIn("Fetching", output)
+
 
 class Removal(unittest.TestCase):
     def test_a_stack_with_something_else_attached_is_left_alone(self):

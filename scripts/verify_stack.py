@@ -1,7 +1,7 @@
 """The stack behind scripts/verify: one disposable copy of the working tree per git worktree.
 See docs/verification-cli.md."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from email.message import Message
 import fcntl
 import hashlib
@@ -25,6 +25,7 @@ from disposable import LABEL, ROOT, Run, Session, command, docker, hub_env
 
 WORKTREE = LABEL + ".worktree"
 GATEWAY_IMAGE = "caddy:2-alpine"
+DATABASE_IMAGE = "postgres:18"
 KEYS = ("gateway", "hub", "db")
 # A stack made by another revision of this file is rebuilt, never guessed at.
 TOOL = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -34,7 +35,7 @@ BODY_LIMIT, ROW_LIMIT, VALUE_LIMIT = 4000, 40, 80
 # What an edit needs before the next request can see it, from least to most.
 NOTHING, INIT, RESTART, RESEED = range(4)
 DEFAULTS = {
-    "database_image": "postgres:18", "fixture": None, "fixture_setting": None, "apps": ["hub"],
+    "database_image": DATABASE_IMAGE, "fixture": None, "fixture_setting": None, "apps": ["hub"],
     "cast": {"admin": {"app": "hub", "email": "admin@example.com"}},
 }
 # Columns that hold credentials or a session, even synthetic ones, stay out of printed rows.
@@ -93,6 +94,13 @@ def quiet(function, *args, **kwargs):
         raise
     except RuntimeError:
         return None
+
+
+def inspect_networks(names):
+    """The named networks that still exist. Another worktree's can go between listing it and looking at it."""
+    if not names:
+        return []
+    return json.loads(subprocess.run(["docker", "network", "inspect", *names], capture_output=True).stdout or "[]")
 
 
 # ---------------------------------------------------------------------------- the machine and the checkout
@@ -194,7 +202,7 @@ def needs(path, existed, exists):
 
 
 def available_subnets():
-    networks = json.loads(docker("network", "inspect", *docker("network", "ls", "-q").split()))
+    networks = inspect_networks(docker("network", "ls", "-q").split())
     taken = [ipaddress.ip_network(config["Subnet"]) for network in networks
              for config in network["IPAM"]["Config"] or [] if config.get("Subnet")]
     pool = list(ipaddress.ip_network("10.213.0.0/16").subnets(new_prefix=28))
@@ -639,6 +647,10 @@ class Stack(Run):
         self.settings = read_settings(self.worktree)
         for image in (self.settings["database_image"], GATEWAY_IMAGE):
             if quiet(docker, "image", "inspect", "-f", "{{.Id}}", image) is None:
+                if image not in (DATABASE_IMAGE, GATEWAY_IMAGE):  # Its name may only mean something on this machine.
+                    raise Problem(f"There is no image {image} on this machine, and verify doesn't fetch a project's own "
+                                  "database_image. Build it as the project or its operator describes, or docker pull "
+                                  "it if it is published, then run verify up again.")
                 print("Fetching " + image, flush=True)
                 if quiet(docker, "pull", "-q", image) is None:
                     raise Problem(f"There is no image {image} here, and it couldn't be fetched.")
@@ -895,12 +907,12 @@ def every_stack():
         "network", "ls", "--filter", "label=" + LABEL, "--format", form + "{{.Name}}").splitlines()]
     for name, worktree, _ in networks:
         stack(name, worktree)
-    if networks:
-        for network in json.loads(docker("network", "inspect", *(network for _, _, network in networks))):
-            found[network["Labels"][LABEL]]["containers"] |= {
-                member["Name"] for member in (network["Containers"] or {}).values()}
+    for network in inspect_networks([network for _, _, network in networks]):
+        found[network["Labels"][LABEL]]["containers"] |= {
+            member["Name"] for member in (network["Containers"] or {}).values()}
     for file in ROOT.glob("*/state.json"):  # Containers can be gone while the private folder is left.
-        stack("moopa-verify-" + file.parent.name, json.loads(file.read_text()).get("worktree", ""))
+        with suppress(FileNotFoundError):  # Removed since it was listed.
+            stack("moopa-verify-" + file.parent.name, json.loads(file.read_text()).get("worktree", ""))
     for entry in found.values():
         entry["stale"] = bool(entry["worktree"]) and is_gone(entry["worktree"])
     return found
