@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -91,6 +93,17 @@ class Rows(unittest.TestCase):
 
 
 class Context(unittest.TestCase):
+    def test_a_request_without_an_answer_is_not_passed_over(self):
+        stack = verify_stack.Stack("sample", "/")
+        stack.settings, stack.state = {"apps": ["hub"]}, {"port": 5000}
+        problems, outside = stack.failed_requests([dict(
+            method="GET", url=url, status=status, requestId=url[-6:]) for url, status in (
+            ("http://hub.localhost:5000/a", None), ("http://hub.localhost:5000/a", 200), ("http://hub.localhost:5000/b", None), ("data:,", None),
+            ("https://hub.localhost:5000/c", None), ("http://hub.localhost/d", 200), ("http://fonts.example.com/e", None))])
+        self.assertEqual([problem.split()[0:2] + problem.split("/")[-1:] for problem in problems],
+                         [["no", "answer:", "b"], ["wrong", "address,", "c"], ["wrong", "address,", "d"]])
+        self.assertEqual(outside, {"fonts.example.com"})
+
     def test_an_environment_file_is_never_sent_to_a_build(self):
         def refused(files):
             with tempfile.TemporaryDirectory() as folder:
@@ -287,6 +300,56 @@ class Stack(unittest.TestCase):
         outside = subprocess.run(["docker", "exec", self.name + "-hub", "curl", "-sS", "-m", "3", "http://1.1.1.1"],
                                  capture_output=True)
         self.assertNotEqual(outside.returncode, 0)
+
+    @unittest.skipUnless(shutil.which("agent-browser"), "agent-browser isn't installed")
+    def test_a_page_is_checked_in_a_browser(self):
+        faulty = verify(self.project, "look", "/faulty/", "--as", "writer", "--width", "390", ok=False)
+        for expected in ("console: Sample console error", "page error: Error: Sample page error",
+                         "HTTP 404: GET http://hub.localhost", "of main.moo-shell-content, from div#wide\n",
+                         "wrong address, not one of this stack's apps: GET http://hub.localhost:59999/b.png",
+                         "Not loaded from outside the stack: assets.invalid"):
+            self.assertIn(expected, faulty)
+        self.assertIn("no console errors", verify(self.project, "look", "/plain/", "--as", "writer", "--width", "390"))
+        self.assertIn('/login/ "Sign in', verify(self.project, "look", "/plain/", "--as", "anon", "--close"))
+        self.assertIn("INCONCLUSIVE: the page was still loading",
+                      verify(self.project, "look", "/busy/", "--as", "writer", ok=False))
+        verify(self.project, "try", "/login/logout/", "--as", "writer")
+        self.assertIn("INCONCLUSIVE: the app asked writer to sign in",
+                      verify(self.project, "look", "/plain/", "--as", "writer", "--close", ok=False))
+
+    @unittest.skipUnless(shutil.which("agent-browser"), "agent-browser isn't installed")
+    def test_a_reset_keeps_a_browser_signed_in_from_an_unchanged_seed(self):
+        def seed():
+            verify_stack.docker("exec", self.name + "-db", "psql", "-U", "postgres", "-c",
+                                "ALTER DATABASE seed ALLOW_CONNECTIONS true")
+            try:
+                return verify_stack.docker("exec", self.name + "-db", "pg_dump", "-U", "postgres", "--restrict-key=x", "seed")
+            finally:
+                verify_stack.docker("exec", self.name + "-db", "psql", "-U", "postgres", "-c",
+                                    "ALTER DATABASE seed ALLOW_CONNECTIONS false")
+
+        before = seed()
+        # A session made after the seed, while its actor held a role they don't have in it.
+        (verify_stack.ROOT / verify_stack.run_name(self.project) / "cookies/reader@hub").unlink()
+        verify(self.project, "sql", "INSERT INTO moo_profile_roles(primary_id, foreign_id) "
+                                    "VALUES (fixture('reader'), fixture('writers'))")
+        output = verify(self.project, "look", "/plain/", "--as", "reader")
+        self.assertIn("reader@example.com", output)
+        browser = shlex.split(re.search("Still open: (.*) snapshot -i", output)[1])  # As an agent goes on with it
+        self.assertIn("HTTP 200", verify(self.project, "try", "/notes/", "load", "--as", "reader"))
+        verify(self.project, "reset")
+        # Moopa looks for a session's device again after a minute.
+        verify(self.project, "sql", """UPDATE cf_session_data_rcfml SET data = regexp_replace(
+            data, '("device_checked_at":[^}]*"secs":)[0-9]+', '\\1 1')""")
+        script = """(async () => [(await fetch('/plain/')).url, (await (await fetch('/plain/')).text()).includes('reader@'),
+            (await fetch('/notes/?X-Endpoint=load', { headers: { 'X-Fetch-Request': 'true' } })).status].join(' '))()"""
+        page = subprocess.run([*browser, "eval", script], capture_output=True, text=True)
+        self.assertRegex(page.stdout, "/plain/ true 403")
+        # Nor does going on with it reach another port on this machine: the stack's gateway answers instead.
+        page = subprocess.run([*browser, "open", "http://hub.localhost:59999/plain/"], capture_output=True, text=True)
+        self.assertIn("reader@example.com", page.stdout)
+        self.assertIn("HTTP 403", verify(self.project, "try", "/notes/", "load", "--as", "reader"))
+        self.assertEqual(seed(), before)
 
     def test_unsafe_places_are_refused(self):
         secret = self.project / "code/shared/.env"

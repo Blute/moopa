@@ -14,6 +14,7 @@ import posixpath
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -54,6 +55,21 @@ CREDENTIAL_TEXT = [(re.compile(pattern, re.I | re.S), shown) for pattern, shown 
      r"(?!\[hidden\])(?:\\+\"[^\"]*\"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;&<>{}\[\]]+)", r"\1[hidden]"),
 )]
 FIELD = re.compile(r"<(?:input|meta|button|option)\b[^>]*>", re.I)
+
+# Run in the page. The document, or the shell that scrolls Moopa's pages, may be wider than it shows; then the
+# outermost elements that stick out of it, leaving out what a scroller of the page's own holds.
+PAGE = """JSON.stringify((() => {
+    const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].map(c => '.' + c).join('');
+    const boxes = [document.documentElement, ...document.querySelectorAll('.moo-shell-content')];
+    return { url: location.href, title: document.title, boxes: boxes.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => {
+        const edge = b.getBoundingClientRect().left + b.clientLeft + b.clientWidth + 1;
+        const held = e => { for (let p = e.parentElement; p && p !== b; p = p.parentElement)
+            if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
+        const out = [...b.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > edge && !held(e));
+        return { name: name(b), width: b.clientWidth, scroll: b.scrollWidth,
+                 wide: out.filter(e => !out.includes(e.parentElement)).slice(0, 5).map(name) };
+    }) };
+})())"""
 
 JOURNAL = """
 CREATE SCHEMA moopa_verify;
@@ -330,10 +346,13 @@ class Visitor(Session):
         self.cookies.save(ignore_discard=True)
         os.chmod(self.cookies.filename, 0o600)
 
-    def request(self, path, *, form=None, obj=None):
+    def encode(self, path):
         if not path.startswith("/") or path.startswith("//") or re.search(r"[\x00-\x20\x7f#\\]", path):
             raise Problem("Give a path on the app, such as /orders/?page=2")
-        path = quote(path, safe="/?&=%+-._~:@!$'()*,;[]")
+        return quote(path, safe="/?&=%+-._~:@!$'()*,;[]")
+
+    def request(self, path, *, form=None, obj=None):
+        path = self.encode(path)
         headers = {"Host": self.host, "Origin": self.origin, "Referer": self.origin + "/"}
         data = None
         if form is not None:
@@ -380,7 +399,9 @@ class Stack(Run):
         self.ids, self.state = {}, {}
         if (self.path / "state.json").is_file():
             state = json.loads((self.path / "state.json").read_text())
-            self.state = state if state.get("tool") == TOOL else {}
+            self.state = state if state.get("tool") == TOOL else {
+                # Browser cleanup can save state before a rebuild finishes. Preserve the ownership check.
+                "worktree": state.get("worktree"), "browsers": state.get("browsers", {})}
 
     def save_state(self, **changes):
         self.state |= changes | {"tool": TOOL}
@@ -698,6 +719,7 @@ class Stack(Run):
         shutil.copytree(self.path / "cookies", self.path / "seed-cookies")
         self.start_apps()
         self.save_state(phase="ready", files=files, edited=False, pending=NOTHING, settings=self.settings)
+        self.recover_browsers()
 
     def reset(self):
         self.save_state(phase="restoring")
@@ -707,6 +729,7 @@ class Stack(Run):
         # Routes and endpoints registered since the seed was made aren't in it: the apps register them again.
         self.start_apps(reload=self.state["edited"] or self.state["pending"] != NOTHING)
         self.save_state(phase="ready", pending=NOTHING)
+        self.recover_browsers()
 
     # -------------------------------------------------------------- people
 
@@ -888,7 +911,10 @@ class Stack(Run):
         return ours
 
     def remove(self):
-        for cid in self.owned().values():
+        ours = self.owned()
+        for session in list(self.state.get("browsers", {})):
+            self.close_browser(session)
+        for cid in ours.values():
             docker("rm", "-fv", cid)
         if quiet(self._network):
             docker("network", "rm", self._network())
@@ -920,15 +946,19 @@ class Stack(Run):
         return json.loads(self.psql(f"""SELECT coalesce(json_agg(c ORDER BY c.id), '[]')
             FROM moopa_verify.change_log c WHERE c.id > {int(since)}"""))
 
-    def attempt(self, path, endpoint, *, actor, app, obj, form, reset, diff):
-        self.require_running()
-        self.sync(reset)
+    def choose(self, actor, app):
         cast = self.settings["cast"]
         if actor != "anon" and actor not in cast:
             raise Problem(f"There is no actor {actor}. Use anon or one of: {', '.join(cast)}")
         app = app or (self.settings["apps"][0] if actor == "anon" else cast[actor]["app"])
         if app not in self.settings["apps"]:
             raise Problem(f"There is no app {app}. Use one of: {', '.join(self.settings['apps'])}")
+        return app
+
+    def attempt(self, path, endpoint, *, actor, app, obj, form, reset, diff):
+        self.require_running()
+        self.sync(reset)
+        app = self.choose(actor, app)
         visitor = self.visitor(actor, app)
         if endpoint:
             path += ("&" if "?" in path else "?") + urlencode({"X-Endpoint": endpoint})
@@ -959,6 +989,181 @@ class Stack(Run):
         if diff:
             print(self.hide_own(describe_changes(changes)))
         return 1 if status >= 500 or signed_out else 0
+
+    # -------------------------------------------------------------- one page in a browser
+
+    def agent_browser(self, session, *args, steps=None):
+        """agent-browser's JSON answer, or None. It gets none of the caller's own browser or proxy settings, and
+        steps go in on standard input, as they carry an actor's cookies."""
+        env = {name: value for name, value in os.environ.items() if name.startswith(("LC_", "XDG_")) or name in (
+            "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "DISPLAY", "WAYLAND_DISPLAY",
+            "AGENT_BROWSER_EXECUTABLE_PATH")}
+        try:
+            result = subprocess.run(
+                ["agent-browser", "--config", str(self.browser_settings(session)), "--json", *args],
+                input=json.dumps(steps) if steps else None, text=True, capture_output=True, env=env, timeout=90)
+            return json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+
+    def browser_settings(self, session, limits=None):
+        """The settings file for every command to a session, also after look: a command without it would start the
+        browser again without its limits."""
+        folder = self.path / "browsers"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        file = folder / f"{(session or '-').removeprefix(self.name + '-')}.json"
+        if limits or not file.exists():
+            file.write_text(json.dumps(({"session": session} if session else {}) | (limits or {})))
+        return file
+
+    def in_browser(self, session, steps):
+        answers = self.agent_browser(session, "batch", steps=steps)
+        if not isinstance(answers, list) or len(answers) != len(steps):
+            raise Problem("INCONCLUSIVE: agent-browser didn't answer in time. Check it with agent-browser doctor.")
+        for step, answer in zip(steps, answers):
+            if step[0] == "cookies" and not answer.get("success"):
+                raise Problem("INCONCLUSIVE: the browser didn't take the actor's session.")
+        return answers
+
+    def cookie_steps(self, visitor):
+        steps = [["cookies", "clear"]]
+        for cookie in visitor.cookies:
+            extra = {name.lower(): value for name, value in cookie._rest.items()}
+            steps.append(["cookies", "set", cookie.name, cookie.value, "--url", visitor.origin, "--path", cookie.path,
+                          *(["--secure"] if cookie.secure else []), *(["--httpOnly"] if "httponly" in extra else []),
+                          *(["--sameSite", extra["samesite"]] if extra.get("samesite") else []),
+                          *(["--expires", str(cookie.expires)] if cookie.expires else [])])
+        return steps
+
+    def open_browsers(self):
+        """The names of the sessions open now, or None when agent-browser's list can't be read."""
+        listed = self.agent_browser(None, "session", "list")
+        try:
+            return set(listed["data"]["sessions"])
+        except (KeyError, TypeError):
+            return None
+
+    def stop_browser(self, session):
+        # Closing a session that isn't open starts one, and one that is still closing refuses the next command.
+        if session in (self.open_browsers() or {session}):
+            self.agent_browser(session, "close")
+        deadline = time.monotonic() + 5
+        while session in (self.open_browsers() or ()) and time.monotonic() < deadline:
+            time.sleep(.05)
+
+    def browser_name(self, app, actor):
+        # Both names can contain hyphens. Prefix the app length to keep the boundary unambiguous.
+        return f"{self.name}-{len(app)}-{app}-{actor}"
+
+    def close_browser(self, session):
+        """Close a browser look opened: one recorded under exactly the name this stack gives it."""
+        browsers = self.state.get("browsers", {})
+        if session not in browsers:
+            return
+        app, actor = browsers[session]
+        # Also retire sessions recorded before the naming change.
+        if session in (self.browser_name(app, actor), f"{self.name}-{app}-{actor}"):
+            self.stop_browser(session)
+            self.save_state(browsers={name: who for name, who in browsers.items() if name != session})
+
+    def recover_browsers(self):
+        """Give each open browser its actor's session in the database as it now is. The one it had may have been
+        made since the seed, and is then gone."""
+        browsers = self.state.get("browsers", {})
+        if not browsers:
+            return
+        running = self.open_browsers()
+        if running is None:
+            return print("Couldn't tell which browsers are open. Run look again to sign one in.")
+        for session, (app, actor) in browsers.items():
+            if session not in running:
+                self.close_browser(session)
+            elif actor != "anon":
+                try:
+                    self.in_browser(session, self.cookie_steps(self.visitor(actor, self.choose(actor, app))))
+                except Problem as problem:
+                    self.close_browser(session)
+                    print(f"Closed the browser of {actor} on {app}: {problem}")
+
+    def look(self, path, *, actor, app, width, close):
+        if not shutil.which("agent-browser"):
+            raise Problem("look needs agent-browser: npm install -g agent-browser && agent-browser install")
+        self.require_running()
+        self.sync()
+        app = self.choose(actor, app)
+        visitor = self.visitor(actor, app)
+        address = visitor.origin + visitor.encode(path)
+        session = self.browser_name(app, actor)
+        picture = self.path / f"{session}-{width}.png"
+        self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
+        try:
+            # The only way out is the stack's gateway, whatever address is asked for.
+            self.browser_settings(session, {
+                "proxy": f"http://127.0.0.1:{self.state['port']}", "proxyBypass": "<-loopback>",
+                "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
+            self.stop_browser(session)  # Nothing an earlier page cached, stored or left running counts.
+            answers = self.in_browser(session, [
+                ["set", "viewport", str(width), "844" if width < 600 else "800"], *self.cookie_steps(visitor),
+                ["open", address], ["wait", "--load", "networkidle", "--timeout", "10000"], ["eval", PAGE],
+                ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]])
+        finally:
+            if close:
+                self.close_browser(session)
+        opened, idle, page, shot, console, errors, network = answers[-7:]
+        failed = next((answer for answer in (opened, page, console, errors, network) if not answer["success"]), None)
+        if failed:
+            raise Problem(f"INCONCLUSIVE: the browser couldn't {failed['command'][0]} the page: "
+                          + self.hide(str(failed.get("error")))[:300])
+        page = json.loads(page["result"]["result"])
+        problems, outside = self.failed_requests(network["result"]["requests"])
+        problems = ["console: " + message["text"] for message in console["result"]["messages"]
+                    if message["type"] == "error"] + [
+                    "page error: " + error["text"] for error in errors["result"]["errors"]] + problems
+        problems += [f"scrolls sideways: {box['scroll']}px of content in {box['width']}px of {box['name']}"
+                     + (f", from {', '.join(box['wide'])}" if box["wide"] else "") for box in page["boxes"]]
+        unsure = []
+        if actor != "anon" and is_login(urlsplit(page["url"]).path) and not is_login(path):
+            unsure.append(f"the app asked {actor} to sign in, so this isn't the page they would see")
+        if not idle["success"]:
+            unsure.append("the page was still loading after 10 seconds")
+        print(f"{actor} on {app} at {width}px: {self.hide(page['url'])} \"{self.hide(page['title'])}\"")
+        for reason in unsure:
+            print("  INCONCLUSIVE: " + reason)
+        for problem in problems:
+            print("  " + self.hide(problem)[:500])
+        if not problems and not unsure:
+            print("  no console errors, page errors, failed requests or sideways scrolling")
+        if outside:
+            print("Not loaded from outside the stack: " + self.hide(", ".join(sorted(outside))))
+        if shot["success"]:
+            os.chmod(picture, 0o600)
+            print(f"screenshot: {picture}")
+        if not close:
+            print(f"Still open: agent-browser --config {shlex.quote(str(self.browser_settings(session)))} snapshot -i")
+        return 1 if problems or unsure else 0
+
+    def failed_requests(self, requests):
+        """What the page asked for and didn't get, as (problems, hosts outside the stack)."""
+        ours = {f"{app}.localhost:{self.state['port']}" for app in self.settings["apps"]}
+        problems, outside = [], set()
+        last = {request.get("requestId"): number for number, request in enumerate(requests)}
+        for number, request in enumerate(requests):
+            parts, status = urlsplit(request["url"]), request.get("status")
+            if not status and last[request.get("requestId")] != number:
+                status = 302  # Its answer sent the browser on to the next one with the same id.
+            what = f"{request['method']} {request['url']}"
+            if parts.scheme not in ("http", "https", "ws", "wss"):
+                continue
+            if parts.path == "/favicon.ico" and status == 404:
+                continue  # Browsers ask for it whether or not the page has one.
+            if parts.netloc in ours and parts.scheme in ("http", "ws"):
+                if not status or status >= 400:
+                    problems.append(f"HTTP {status}: {what}" if status else f"no answer: {what}")
+            elif re.search(r"(^|\.)localhost$|^127\.|^::1$", parts.hostname or ""):
+                problems.append(f"wrong address, not one of this stack's apps: {what}")
+            elif not status or status >= 400:
+                outside.add(parts.hostname or "(unknown host)")
+        return problems, outside
 
     def report(self, visitor, actor, app, path, status, body, elapsed):
         kind = visitor.headers.get("Content-Type", "").partition(";")[0]
@@ -1261,6 +1466,12 @@ def parse(argv):
     body.add_argument("--form", action="append", metavar="K=V", help="a form field; repeat for more")
     attempt.add_argument("--reset", action="store_true", help="restore the seed first")
     attempt.add_argument("--no-diff", action="store_true", help="don't print the rows changed")
+    look = commands.add_parser("look", help="open a page in a browser and print what went wrong on it")
+    look.add_argument("path")
+    look.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
+    look.add_argument("--app", help="default: the actor's own")
+    look.add_argument("--width", type=int, choices=(390, 1280), default=1280)
+    look.add_argument("--close", action="store_true", help="close the browser afterwards")
     commands.add_parser("reset", help="put the database back to its seed")
     commands.add_parser("reseed", help="rebuild the database from the table definitions and the fixture")
     commands.add_parser("init", help="re-initialise every app and check the schema")
@@ -1314,6 +1525,8 @@ def run(args):
                                  obj=json_body(args.data) if args.data is not None else None,
                                  form=form_body(args.form) if args.form else None,
                                  reset=args.reset, diff=not args.no_diff)
+        if args.command == "look":
+            return stack.look(args.path, actor=args.actor, app=args.app, width=args.width, close=args.close)
         stack.require_running()
         if args.command == "sql":
             query = args.query if args.query is not None else sys.stdin.read()

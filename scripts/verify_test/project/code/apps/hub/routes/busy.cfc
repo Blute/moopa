@@ -1,0 +1,1 @@
+<cfcomponent key="0d0fd44c-6c5e-4a0e-a1fb-000000000014" open_to="logged_in"><cffunction name="get"><cfreturn '<!doctype html><title>Busy</title><link rel="icon" href="data:,"><script>setInterval(() => fetch("/plain/"), 100)</script>' /></cffunction></cfcomponent>

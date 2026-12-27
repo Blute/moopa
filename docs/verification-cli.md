@@ -25,6 +25,7 @@ db: 1 row changed
 | --- | --- |
 | `up [--rebuild] [--empty] [--subnet CIDR]` | Starts this worktree's stack, or reuses it. Prints the commits it runs and each app's address |
 | `try <path> [endpoint] --as <actor or anon>` | Sends one request and prints the answer, a failure's message and line, and the rows changed |
+| `look <path> --as <actor or anon>` | Opens a page in a browser and prints what went wrong on it |
 | `reset` | Puts the database back to its seed. Sessions stay |
 | `reseed` | Rebuilds the database from the table definitions and the fixture |
 | `init` | Re-initialises every app and checks the schema against the database |
@@ -61,6 +62,36 @@ rather than guessed: a truncation, whose rows aren't listed, and a table whose w
 The list is everything committed between the request and the end of its answer, whoever wrote it. So it can include a
 browser's or a background job's work, and it misses what the request's own background work (a `cfthread`) commits
 later. Look for that with `verify sql`. Sessions and sign-in requests aren't recorded.
+
+## Pages in a browser
+
+`look` needs [agent-browser](https://agent-browser.dev): `npm install -g agent-browser && agent-browser install`.
+
+```sh
+./code/moopa/scripts/verify look /orders/ --as buyer --width 390
+```
+
+It starts a fresh browser with the session `try` uses, then prints where the page ended up and:
+
+- console errors and uncaught page errors
+- requests to the stack that answered 4xx or 5xx, or never answered
+- requests to a `localhost` address that isn't one of the stack's apps, such as one missing the port
+- sideways scrolling of the document or of the shell that holds Moopa's pages, and what sticks out. A table or other
+  part that scrolls by itself is fine.
+
+Any of those makes the exit code 1. So does `INCONCLUSIVE`: a named actor was sent to sign in, the page was still
+loading after 10 seconds, or the browser didn't answer. The page wasn't checked, and that isn't a pass. A page that
+polls without a pause is always inconclusive. `anon` ending at `/login/` is an answer. Hosts outside the stack, such as
+an icon or font service, aren't reachable and are listed apart. A screenshot is saved and its path printed.
+
+- `--width` is 1280 (the default) or 390. `--app` is as for `try`.
+- The browser stays open to click through the page. `look` prints the command to go on with,
+  `agent-browser --config <file>`. Keep its `--config`: it names the session and holds its limits. Each actor on each app
+  has a browser of its own, which the next `look` replaces. `--close` closes it afterwards, and `down` closes them all.
+- `reset` and `reseed` sign the open browsers in again on the restored database, with the roles it gives them. The page
+  on show isn't reloaded.
+- The browser runs on your machine, not on the stack's closed network. It reaches only the stack's gateway, as its proxy,
+  and only the stack's hosts (`--allowed-domains`). Those are added safeguards and not an operating system firewall.
 
 ## What an edit does
 
