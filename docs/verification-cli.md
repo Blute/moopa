@@ -104,6 +104,12 @@ After a click, wait for the result you want to inspect, then run:
 ./code/moopa/scripts/verify look --current --as buyer
 ```
 
+For a deliberate business refusal, start a fresh visit, submit once and use
+`look --current --as buyer --expect-refusal save` (replace `save` with the endpoint).
+The last POST to that endpoint on the current page must return 409 with `X-Refusal: true`.
+Earlier failures still count. Check the visible reason and unchanged state yourself.
+Browser history cannot tell which click made the request.
+
 Use the same app and actor. This selects their open browser, without navigating, resizing, changing
 cookies, waiting for network idle or applying working-tree edits. Verify the displayed identity if
 you changed accounts. Console and request history can include earlier actions. Each capture gets
