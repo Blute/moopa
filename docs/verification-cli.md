@@ -65,6 +65,10 @@ later. Look for that with `verify sql`. Sessions and sign-in requests aren't rec
 
 ## Pages in a browser
 
+For automated UI verification, use `look` to open the running app and follow the
+[browser skill](../.agents/skills/moopa-browser/SKILL.md) through the interaction.
+A passing test against a template or mock server does not verify the application layout or wiring.
+
 `look` needs [agent-browser](https://agent-browser.dev): `npm install -g agent-browser && agent-browser install`.
 
 ```sh

@@ -7,6 +7,13 @@ description: Verify a Moopa user interaction in a real browser, including Alpine
 
 Choose the role, starting record and visible result from the requirement. For a rule that only changes stored data or permissions, use the real endpoint and SQL instead.
 
+For automated UI verification, start on the actual route with `verify look`. Keep the same configured
+session for the interaction and its evidence. If blocked, identify the missing prerequisite and leave
+the affected outcome unverified. Do not switch to a reconstructed page to claim a pass.
+
+Existing tests and simulations can supplement this check, for example to hold an upload or force
+a storage failure. Report what was simulated separately. Do not build a second app shell or login flow.
+
 ## Reach the right page
 
 Follow the project's verification guide and operator rules. For synthetic writes, use only the isolated stack. Find the actor in `config/verification.json` and the starting record in the project fixture. Confirm the working tree and identity by checking a protected result the actor should see.
@@ -45,4 +52,4 @@ Find the same record again after reordering. Compare labels, neighbouring contro
 
 If relevant assets are unverified, check the actual glyphs and fonts on an authorised private HTTPS frontend with synthetic data where available. Otherwise report the gap. Keep the verifier isolated. A substitute glyph cannot prove the configured icon fits. Keep screenshots private and distinguish simulated widths from physical devices.
 
-Report the actor, action, observed result and any gap. Follow the operator's rules for retaining the stack.
+Report the route, actor, action, observed result and any gap. Follow the operator's rules for retaining the stack.

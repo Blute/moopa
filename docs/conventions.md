@@ -334,8 +334,11 @@ When a change touches UI and browser verification is requested (or authorized by
 - Render the affected route with an authorised browser tool. For a requested live review in T3 Code,
   use the native `preview_*` tools. Close tabs you opened
   unless the user wants them kept open or is using them.
-- For authorised unattended checks, use the project's existing browser tooling with isolated sessions
-  per actor. Wait for an observable result with a timeout. Report a timeout as inconclusive until diagnosed.
+- For authorised automated UI checks on configured projects, use the [browser skill](../.agents/skills/moopa-browser/SKILL.md).
+  Start the working tree with `verify up`, then `verify look <path> --as <actor>`. Exercise the visible
+  control in that session and wait for an observable result with a timeout. Report a timeout as inconclusive.
+  If the stack or actor is unavailable, report the gap. A reconstructed page or mocked response can
+  check an isolated case but cannot verify the application interaction or layout.
 - Check browser console errors and page errors. [`verify look <path> --as <actor>`](verification-cli.md#pages-in-a-browser)
   prints both, with failed requests and sideways scrolling, for a page on a verification stack.
 - Validate Alpine interactions, not just static HTML.
