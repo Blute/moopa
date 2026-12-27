@@ -7,8 +7,6 @@ description: Maintain or debug the legacy cf_control form controls in older Moop
 
 **New pages do not use this.** They write their forms inline with the components in Moopa's `moopa.js` (the `moopa-components` skill, live on System → Components). `cf_control` and `cf_table_controls` stay for older projects that already use them: maintain them, but do not start a new form with them.
 
-This skill documents the Moopa controls architecture used by Moopa Starter and future bare-bones Moopa projects.
-
 Controls are deliberately split into:
 
 1. **Table metadata** — default field UI behaviour.

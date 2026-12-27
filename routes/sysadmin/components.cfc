@@ -475,8 +475,9 @@
         <button type="button" class="btn" @click="closeEdit()">Cancel</button>
         <button type="button" class="btn btn-primary" @click="save()" :disabled="!!action_status">Save</button>
     </dialog>
-    <dialog class="modal" x-ref="deleteDialog">
+    <dialog class="modal" x-ref="deleteDialog" @close="error = ''">
         <p>Delete <strong x-text="current_record.name"></strong>?</p>
+        <div class="alert alert-danger" x-show="error" x-text="error"></div>
         <button type="button" class="btn" @click="$refs.deleteDialog.close()">Cancel</button>
         <button type="button" class="btn btn-danger-solid" @click="confirmDelete()" :disabled="!!action_status">Delete</button>
     </dialog>

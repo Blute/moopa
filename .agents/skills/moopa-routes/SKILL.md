@@ -27,12 +27,12 @@ Dynamic slugs like `[customer_id]` become `arguments.customer_id` in endpoint fu
 
     <!--- Data endpoint: returns JSON --->
     <cffunction name="load">
-        <cfreturn application.lib.db.read(table_name="my_table", id=arguments.id) />
+        <cfreturn application.lib.db.read(table_name="my_table", id=url.id) />
     </cffunction>
 
     <!--- Save endpoint: returns JSON --->
     <cffunction name="save">
-        <cfreturn application.lib.db.save(table_name="my_table", data=request.data) />
+        <cfreturn application.lib.db.save(table_name="my_table", data={ "name": trim(request.data.name ?: "") }) />
     </cffunction>
 
     <!--- Render HTML page (default endpoint, no return statement) --->
@@ -344,32 +344,7 @@ must round-trip through `req()` — clear to the empty value of its type.**
 If a backend endpoint genuinely needs "explicitly cleared" semantics,
 send a separate flag (e.g. `clear_address: true`) rather than a null.
 
-### Example: Save Endpoint
-
-**Frontend (Alpine.js):**
-```javascript
-Alpine.data('edit_form', () => ({
-    record: { id: '', name: '', status: 'active' },
-    
-    async save() {
-        await req({ 
-            endpoint: 'save', 
-            body: this.record 
-        });
-    }
-}));
-```
-
-**Backend (CFC):**
-```cfml
-<cffunction name="save">
-    <!--- request.data contains the body from req() --->
-    <cfreturn application.lib.db.save(
-        table_name = "my_table",
-        data = request.data
-    ) />
-</cffunction>
-```
+See [Simple admin CRUD](#simple-admin-crud) for the save endpoint and its form.
 
 ## Dynamic URL Slugs → arguments
 
@@ -400,105 +375,49 @@ For routes with slugs like `[customer_id]`:
 </cffunction>
 ```
 
-## Complete CRUD Route Example
+## Simple admin CRUD
+
+Start with [adminList and its two dialogs](../moopa-components/SKILL.md#admin-list) for simple settings.
+Use a custom workflow when the task needs one. This example assumes a settings role allowed to manage
+all kinds. Enforce record scope in the business library for scoped data, including reads and deletes.
+Grant only the required endpoints. Supply a fresh route key and put the linked markup inside get().
 
 ```cfml
-<cfcomponent key="f47ac10b-58cc-4372-a567-0e02b2c3d479" open_to="security">
+<cffunction name="load">
+    <cfset var term = trim(request.data.filters.term ?: "") />
+    <cfquery name="local.rows" returntype="array">
+        SELECT id, name FROM kind
+        <cfif len(term)>
+            WHERE name ILIKE <cfqueryparam cfsqltype="varchar" value="%#term#%" />
+        </cfif>
+        ORDER BY name, id
+    </cfquery>
+    <cfreturn local.rows />
+</cffunction>
 
-    <!--- List all records --->
-    <cffunction name="search">
-        <cfquery name="qData">
-        SELECT COALESCE(array_to_json(array_agg(row_to_json(data)))::text, '[]') AS recordset
-        FROM (
-            SELECT #application.lib.db.select(table_name="customers", field_list="id,name,email,status")#
-            FROM customers
-            WHERE 1 = 1
-            <cfif len(request.data.filter.status?:'')>
-                AND status = <cfqueryparam cfsqltype="varchar" value="#request.data.filter.status#" />
-            </cfif>
-            <cfif len(request.data.filter.term?:'')>
-                AND name ILIKE <cfqueryparam cfsqltype="varchar" value="%#request.data.filter.term#%" />
-            </cfif>
-            ORDER BY name
-            LIMIT 100
-        ) AS data
-        </cfquery>
-        <cfreturn qData.recordset />
-    </cffunction>
+<cffunction name="save">
+    <cfset var row = { "name": trim(request.data.name ?: "") } />
+    <cfif NOT len(row.name)>
+        <cfreturn application.lib.core.refuse("Enter a name.") />
+    </cfif>
+    <cfif len(request.data.id ?: "")>
+        <cfset row["id"] = request.data.id />
+    </cfif>
+    <cfreturn application.lib.db.save(table_name="kind", data=row) />
+</cffunction>
 
-    <!--- Load single record --->
-    <cffunction name="load">
-        <cfreturn application.lib.db.read(table_name="customers", id=request.data.id) />
-    </cffunction>
-
-    <!--- Create new record --->
-    <cffunction name="create">
-        <cfreturn application.lib.db.save(
-            table_name = "customers",
-            data = request.data
-        ) />
-    </cffunction>
-
-    <!--- Save/update record --->
-    <cffunction name="save">
-        <cfreturn application.lib.db.save(
-            table_name = "customers",
-            data = request.data
-        ) />
-    </cffunction>
-
-    <!--- Delete record --->
-    <cffunction name="delete">
-        <cfreturn application.lib.db.delete(
-            table_name = "customers",
-            id = request.data.id
-        ) />
-    </cffunction>
-
-    <!--- Render page (no return = outputs HTML) --->
-    <cffunction name="get">
-        <cf_layout_default>
-            <div x-data="customers_list" x-cloak>
-                <!-- UI here -->
-            </div>
-
-            <script>
-            document.addEventListener('alpine:init', () => {
-                Alpine.data('customers_list', () => ({
-                    records: [],
-                    filters: { term: '', status: '' },
-                    loading: false,
-
-                    async init() {
-                        await this.load();
-                    },
-
-                    async load() {
-                        this.loading = true;
-                        this.records = await req({ 
-                            endpoint: 'search', 
-                            body: { filter: this.filters } 
-                        });
-                        this.loading = false;
-                    },
-
-                    async save(record) {
-                        await req({ endpoint: 'save', body: record });
-                        await this.load();
-                    },
-
-                    async remove(record) {
-                        await req({ endpoint: 'delete', body: { id: record.id } });
-                        await this.load();
-                    }
-                }));
-            });
-            </script>
-        </cf_layout_default>
-    </cffunction>
-
-</cfcomponent>
+<cffunction name="delete">
+    <cfreturn application.lib.db.delete(table_name="kind", id=url.id) />
+</cffunction>
 ```
+
+The component supplies a blank record and edits a copy of the selected row. Configure a separate
+`read` endpoint using `url.id` when the list omits fields needed to edit. Use the table's validation
+and enforce any additional business rules before writing. Never pass the entire submitted row to save.
+
+Verify as the intended actor with `verify look`. Create a record, find it by name, edit and reload it,
+then cancel and confirm deletion. For a changed rule, try a rejected action and check the message
+and unchanged state. Exercise the affected part of this flow once.
 
 ## File Upload Endpoint
 
@@ -621,7 +540,7 @@ async applyFilters() {
     this.loading = true;
     this.records = await req({ 
         endpoint: 'search', 
-        body: { filter: this.filters } 
+        body: { filters: this.filters }
     });
     this.loading = false;
 }
@@ -643,7 +562,12 @@ async searchItems(term) {
 
 ### Refusals
 
-For a validation refusal, return a nonblank message the person can act on from the endpoint:
+For a business conflict, use `<cfreturn application.lib.core.refuse("That name is already taken.") />`.
+This sets HTTP 409 and the refusal header. It returns normally and does not roll back writes.
+Decide before writing. Do not expose exception messages. Keep existing status codes and extra
+response fields where the action has its own contract.
+
+For a validation refusal with HTTP 422, return a nonblank message the person can act on from the endpoint:
 
 ```cfml
 <cfheader statuscode="422" />
@@ -691,7 +615,7 @@ The optional second argument supplies fallback text. A 200 response containing
 <cffunction name="create">
     <cfset var newRecord = application.lib.db.save(
         table_name = "my_table",
-        data = request.data,
+        data = { "name": trim(request.data.name ?: "") },
         returnFormat = "cfml"
     ) />
     <cfreturn {
@@ -737,7 +661,7 @@ Do not mutate the default JSON/string return from `getNewObject()`. That causes 
 | Frontend | Backend |
 |----------|---------|
 | `body: { name: 'John' }` | `request.data.name` |
-| `body: { filter: { status: 'active' } }` | `request.data.filter.status` |
+| `body: { filters: { status: 'active' } }` | `request.data.filters.status` |
 | URL slug `[id]` | `arguments.id` |
 | `q: 'search term'` | `url.q` |
 | `id: 'abc-123'` | `url.id` |
@@ -748,7 +672,7 @@ Do not mutate the default JSON/string return from `getNewObject()`. That causes 
 Use Elvis operator for optional data:
 
 ```cfml
-<cfset var status = request.data.filter.status ?: '' />
+<cfset var status = request.data.filters.status ?: '' />
 <cfset var limit = url.limit ?: 100 />
 <cfset var term = request.data.term ?: '' />
 ```

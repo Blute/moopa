@@ -46,7 +46,7 @@ Stay on the isolated app. A successful page load covers only the initial page.
 
 ## Inspect visual changes
 
-Choose a narrow and a wider viewport relevant to the change. For an edited breakpoint, check just below and above it. Use `--width` on a fresh visit. Scroll the affected area into view. Run `./code/moopa/scripts/verify look --current --as buyer` with the actual actor and app before and after the interaction. Wait for the intended state yourself. Open and inspect the images. A snapshot of the control names cannot show clipping or alignment.
+Inspect the affected viewport. Include narrow and wide views when the layout could behave differently. For an edited breakpoint, check just below and above it. Use `--width` on a fresh visit. Scroll the affected area into view. Run `./code/moopa/scripts/verify look --current --as buyer` with the actual actor and app for the relevant state. Compare before and after when checking for movement. Wait for the intended state yourself. Open and inspect the images. A snapshot of the control names cannot show clipping or alignment.
 
 Find the same record again after reordering. Compare labels, neighbouring controls and tap targets relative to their card or dialog. Measure suspected movement before changing CSS. Intentional overlap or movement is normal in menus, overlays and sorted lists.
 

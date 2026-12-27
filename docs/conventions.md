@@ -1,5 +1,9 @@
 # Conventions
 
+Prefer convention over configuration. Start with the framework defaults for routine work.
+Use judgement about workflows, business rules and material risks. A different interaction can
+be appropriate without replacing the underlying components or relaxing safety rules.
+
 How a Moopa project is built: its code, its files and its local runs. These belong to Moopa's layer of a project's
 rules ([project-rules.md](project-rules.md)), at `code/moopa/docs/conventions.md` in every project, and change when
 the project moves its Moopa submodule. A project departs from one only by an override at the top of its `AGENTS.md`
@@ -31,8 +35,8 @@ the database asleep"): bots request them around the clock, and a HEAD request ru
 
 - **To check an edit, use [`verify`](verification-cli.md)** where the operator permits a temporary database. It runs the
   working tree with synthetic data of its own and needs neither `make up` nor the dev database.
-- **Start with `make up` only when verifying running code**, and always stop with `make down` before finishing or
-  handing off a checkout. Never use a bare `docker compose up`: `make up` makes the HTTPS certificate the browser
+- **For ordinary shared development**, use `make up`. Follow the operator’s retention policy and use
+  `make down` when finished with that stack. Never use a bare `docker compose up`: `make up` makes the HTTPS certificate the browser
   trusts first. Each app runs in its own container, and Caddy routes `https://<app>.localhost/` to it.
 - **The project has no database of its own.** Its **dev database**, named by `PROJECT_DSN_*` in `.env`, is outside
   it. With an operator, `OPERATOR-RULES.md` ("Running a project locally") says where it is, how to make an empty one,
@@ -317,15 +321,17 @@ Apply the following checks as appropriate.
 
 - Run `node --check` on modified JavaScript files.
 - If routes or page links changed, run the `route-map` check so `route_links.json` stays in step.
-- When verifying running `.cfc`, `.cfm`, or SQL changes, `verify try` each modified route. Without a permitted
-  temporary database:
+- When verifying running `.cfc`, `.cfm`, or SQL changes, exercise each affected entry point in the browser
+  or with `verify try`. A browser save counts. Only repeat it if there is a separate risk the browser
+  cannot establish. Check expected refusals against the specific action and resulting state.
+  Without a permitted temporary database, follow the operator's policy for authorised dev checks:
   1. Ensure the local dev database is running (`OPERATOR-RULES.md`, "Running a project locally").
   2. In a worktree without `.env`, run `node code/moopa/scripts/worktree-env.mjs` first.
   3. Start the stack with `make up`.
   4. Hit every modified route (for example with `curl -k`; for authenticated routes under
      `APP_ENVIRONMENT=development`, use the dev sign-in link shown on the sign-in page).
   5. Check `make logs` and confirm zero RustCFML compile or runtime errors.
-  6. Stop and remove the containers with `make down` before finishing.
+  6. Follow the operator’s retention policy for that stack.
 
 ### 2. Browser/UI validation (UI changes when requested or under autonomous verification)
 
@@ -342,4 +348,4 @@ When a change touches UI and browser verification is requested (or authorized by
 - Check browser console errors and page errors. [`verify look <path> --as <actor>`](verification-cli.md#pages-in-a-browser)
   prints both, with failed requests and sideways scrolling, for a page on a verification stack.
 - Validate Alpine interactions, not just static HTML.
-- For visual changes, inspect before and after screenshots of the affected area. Use `verify look --current --as <actor>` to capture an interaction without restarting the browser. Report blocked visual assets separately.
+- Inspect the affected area at relevant widths. Compare before and after for changes to alignment or movement. Use `verify look --current --as <actor>` to capture an interaction without restarting the browser. Report blocked visual assets separately.

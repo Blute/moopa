@@ -263,7 +263,6 @@ document.addEventListener('alpine:init', () => {
   const LOCALE = 'en-AU';   // number and date formatting
   const target = endpoint => (typeof endpoint === 'string' ? { endpoint } : { ...endpoint });
   const number = raw => parseFloat(String(raw).replace(/[^0-9.\-]/g, ''));
-  const reqMessage = (error, fallback) => { try { return JSON.parse(error.message).message || fallback; } catch { return error?.message || fallback; } };
 
   // --- numbers: show formatted, store a number, commit on change --------------------------------
   Alpine.data('numberInput', ({ min = null, max = null, places = 0 } = {}) => ({
@@ -591,6 +590,8 @@ document.addEventListener('alpine:init', () => {
   //   delete  req({ endpoint, id })
   // `persist: 'key'` keeps the filters in sessionStorage. A page with more behaviour spreads it:
   // Alpine.data('people', () => ({ ...adminList({ ... }), extra() {} })).
+  // Older screens without an inline message still need the refusal toast.
+  const showsRefusal = dialog => !!dialog?.querySelector('[x-text="error"]');
   const adminList = ({ endpoints = {}, filters: defaultFilters = () => ({ term: '' }), blank = null, persist = null } = {}) => {
     const ep = { load: 'load', new: 'new', read: null, save: 'save', delete: 'delete', ...endpoints };
     const storageKey = persist ? 'admin-list:' + persist : null;
@@ -629,21 +630,21 @@ document.addEventListener('alpine:init', () => {
       async save() {
         this.action_status = 'Saving…'; this.error = '';
         try {
-          await req({ endpoint: ep.save, body: this.current_record });
+          await req({ endpoint: ep.save, body: this.current_record, handlesRefusals: showsRefusal(this.$refs.editDialog) });
           this.$refs.editDialog.close();
           await this.load();
-        } catch (error) { this.error = reqMessage(error, 'Save failed'); }
+        } catch (error) { this.error = reqError(error, 'Save failed'); }
         finally { this.action_status = ''; }
       },
       openDelete(record) { this.error = ''; this.current_record = record; this.$refs.deleteDialog.showModal(); },
       async confirmDelete() {
         this.action_status = 'Deleting…'; this.error = '';
         try {
-          await req({ endpoint: ep.delete, id: this.current_record.id });
+          await req({ endpoint: ep.delete, id: this.current_record.id, handlesRefusals: showsRefusal(this.$refs.deleteDialog) });
           this.$refs.deleteDialog.close();
           this.current_record = {};
           await this.load();
-        } catch (error) { this.error = reqMessage(error, 'Delete failed'); }
+        } catch (error) { this.error = reqError(error, 'Delete failed'); }
         finally { this.action_status = ''; }
       },
     };

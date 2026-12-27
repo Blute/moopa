@@ -5,6 +5,14 @@
 	</cffunction>
 
 
+    <cffunction name="refuse" access="public" returntype="struct" output="false"
+        hint="Return from a JSON endpoint for an expected business conflict. Only pass a message safe for the caller.">
+        <cfargument name="message" type="string" required="true" />
+        <cfheader statuscode="409" />
+        <cfheader name="X-Refusal" value="true" />
+        <cfreturn { "error": arguments.message } />
+    </cffunction>
+
     <!---
     Generate a cryptographically secure URL-safe token.
     Uses AES-256 key generation (32 bytes) encoded as base64url.
