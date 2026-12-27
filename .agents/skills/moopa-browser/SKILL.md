@@ -33,6 +33,7 @@ Stay on the isolated app. A successful page load covers only the initial page.
 
 - Wait for the expected result with a timeout. For a dialog, confirm it is open and visible for the intended record and use a field inside it. Calling an Alpine handler directly or reading hidden text skips the part that can break.
 - For a save, enter a distinct value, submit and reopen the same record after reload. For an inline refusal, check one explanation in the dialog, edits preserved and no duplicate toast.
+- When recovery changes, reproduce the failure and use the visible recovery control. If a retry can change what appears, hold the response long enough to observe the pending state. Check the result on success and repeated failure, including what must stay unchanged. Report any state you could not exercise.
 - Check page and console errors and unexpected request failures **after** the action. An unexpected login, timeout or wrong identity leaves the action unverified.
 - Use screenshots for visual questions. Check the affected width and the actual scrolling area. Describe simulated widths separately from physical device checks. Keep captures free of sensitive data.
 
