@@ -339,4 +339,4 @@ When a change touches UI and browser verification is requested (or authorized by
 - Check browser console errors and page errors. [`verify look <path> --as <actor>`](verification-cli.md#pages-in-a-browser)
   prints both, with failed requests and sideways scrolling, for a page on a verification stack.
 - Validate Alpine interactions, not just static HTML.
-- Capture screenshots when visual polish is relevant.
+- For visual changes, inspect before and after screenshots of the affected area. Use `verify look --current --as <actor>` to capture an interaction without restarting the browser. Report blocked visual assets separately.

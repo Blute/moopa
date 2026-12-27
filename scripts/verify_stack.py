@@ -61,7 +61,13 @@ FIELD = re.compile(r"<(?:input|meta|button|option)\b[^>]*>", re.I)
 PAGE = """JSON.stringify((() => {
     const name = e => e.tagName.toLowerCase() + (e.id ? '#' + e.id : '') + [...e.classList].map(c => '.' + c).join('');
     const boxes = [document.documentElement, ...document.querySelectorAll('.moo-shell-content')];
-    return { url: location.href, title: document.title, boxes: boxes.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => {
+    const extra = Math.max(0, ...boxes.map(b => b.scrollHeight - b.clientHeight));
+    const missingCSS = [...document.querySelectorAll('link[rel~="stylesheet"]')].some(link =>
+        !link.disabled && (!link.media || matchMedia(link.media).matches) && !link.sheet);
+    const fonts = [...document.fonts].some(face => ['loading', 'error'].includes(face.status));
+    return { url: location.href, title: document.title, width: innerWidth, height: innerHeight,
+        extra, missingCSS, fonts, loading: document.readyState === 'loading',
+        boxes: boxes.filter(b => b.scrollWidth > b.clientWidth + 1).map(b => {
         const edge = b.getBoundingClientRect().left + b.clientLeft + b.clientWidth + 1;
         const held = e => { for (let p = e.parentElement; p && p !== b; p = p.parentElement)
             if (getComputedStyle(p).overflowX !== 'visible') return true; return false; };
@@ -1089,32 +1095,52 @@ class Stack(Run):
         if not shutil.which("agent-browser"):
             raise Problem("look needs agent-browser: npm install -g agent-browser && agent-browser install")
         self.require_running()
-        self.sync()
+        current = path is None
+        if current:
+            # A sync could reset the database or replace the session underneath the open page.
+            self.settings = self.state["settings"]
+        else:
+            self.sync()
         app = self.choose(actor, app)
-        visitor = self.visitor(actor, app)
-        address = visitor.origin + visitor.encode(path)
         session = self.browser_name(app, actor)
-        picture = self.path / f"{session}-{width}.png"
-        self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
+        start = []
+        if current:
+            if (self.state.get("browsers", {}).get(session) != [app, actor]
+                    or session not in (self.open_browsers() or set())):
+                raise Problem("INCONCLUSIVE: no open browser for that app and actor. Run look with a path first.")
+        else:
+            visitor = self.visitor(actor, app)
+            address = visitor.origin + visitor.encode(path)
+            start = [["set", "viewport", str(width), "844" if width < 600 else "800"],
+                     *self.cookie_steps(visitor), ["open", address],
+                     ["wait", "--load", "networkidle", "--timeout", "10000"]]
+            self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
         try:
-            # The only way out is the stack's gateway, whatever address is asked for.
             self.browser_settings(session, {
                 "proxy": f"http://127.0.0.1:{self.state['port']}", "proxyBypass": "<-loopback>",
                 "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
-            self.stop_browser(session)  # Nothing an earlier page cached, stored or left running counts.
-            answers = self.in_browser(session, [
-                ["set", "viewport", str(width), "844" if width < 600 else "800"], *self.cookie_steps(visitor),
-                ["open", address], ["wait", "--load", "networkidle", "--timeout", "10000"], ["eval", PAGE],
-                ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]])
+            if not current:
+                self.stop_browser(session)
+            return self.inspect_page(session, start, actor, app, path, close)
         finally:
             if close:
                 self.close_browser(session)
-        opened, idle, page, shot, console, errors, network = answers[-7:]
-        failed = next((answer for answer in (opened, page, console, errors, network) if not answer["success"]), None)
-        if failed:
-            raise Problem(f"INCONCLUSIVE: the browser couldn't {failed['command'][0]} the page: "
-                          + self.hide(str(failed.get("error")))[:300])
+
+    def inspect_page(self, session, start, actor, app, path, close):
+        # Keep successive observations separate, including two states at the same width.
+        picture = self.path / f"{session}-{time.time_ns()}.png"
+        answers = self.in_browser(session, [
+            *start, ["eval", PAGE], ["screenshot", str(picture)], ["console"], ["errors"], ["network", "requests"]])
+        page, _, console, errors, network = answers[-5:]
+        for answer in answers:
+            if not answer["success"] and answer["command"][0] != "wait":
+                raise Problem(f"INCONCLUSIVE: the browser couldn't {answer['command'][0]} the page: "
+                              + self.hide(str(answer.get("error")))[:300])
         page = json.loads(page["result"]["result"])
+        url = urlsplit(page["url"])
+        if url.scheme != "http" or url.netloc != f"{app}.localhost:{self.state['port']}":
+            raise Problem("INCONCLUSIVE: browser is not on the requested app.")
+        width = page["width"]
         problems, outside = self.failed_requests(network["result"]["requests"])
         problems = ["console: " + message["text"] for message in console["result"]["messages"]
                     if message["type"] == "error"] + [
@@ -1122,25 +1148,53 @@ class Stack(Run):
         problems += [f"scrolls sideways: {box['scroll']}px of content in {box['width']}px of {box['name']}"
                      + (f", from {', '.join(box['wide'])}" if box["wide"] else "") for box in page["boxes"]]
         unsure = []
-        if actor != "anon" and is_login(urlsplit(page["url"]).path) and not is_login(path):
+        if actor != "anon" and is_login(url.path) and not is_login(path or ""):
             unsure.append(f"the app asked {actor} to sign in, so this isn't the page they would see")
-        if not idle["success"]:
+        if page["loading"]:
+            unsure.append("the document is still loading")
+        if start and not answers[len(start) - 1]["success"]:
             unsure.append("the page was still loading after 10 seconds")
         print(f"{actor} on {app} at {width}px: {self.hide(page['url'])} \"{self.hide(page['title'])}\"")
         for reason in unsure:
             print("  INCONCLUSIVE: " + reason)
         for problem in problems:
             print("  " + self.hide(problem)[:500])
-        if not problems and not unsure:
+        if outside or page["missingCSS"] or page["fonts"]:
+            reasons = [label for present, label in (
+                (outside, "outside requests failed"), (page["missingCSS"], "stylesheet unavailable"),
+                (page["fonts"], "font loading or failed")) if present]
+            print("  UNVERIFIED (assets): " + ", ".join(reasons))
+            if outside:
+                print("Not loaded from outside the stack: " + self.hide(", ".join(sorted(outside))))
+        elif not problems and not unsure:
             print("  no console errors, page errors, failed requests or sideways scrolling")
-        if outside:
-            print("Not loaded from outside the stack: " + self.hide(", ".join(sorted(outside))))
-        if shot["success"]:
-            os.chmod(picture, 0o600)
-            print(f"screenshot: {picture}")
+        os.chmod(picture, 0o600)
+        print(f"screenshot: {picture}")
+        if start and page["extra"] > 1 and not unsure:
+            self.overview(session, page, picture)
         if not close:
             print(f"Still open: agent-browser --config {shlex.quote(str(self.browser_settings(session)))} snapshot -i")
         return 1 if problems or unsure else 0
+
+    def overview(self, session, page, picture):
+        # Full-page capture alone misses the shell's nested scroller. Keep the original
+        # viewport as primary evidence since height-sensitive layouts may change here.
+        overview = picture.with_suffix(".overview.png")
+        height = min(4096, page["height"] + page["extra"])
+        viewport = ["set", "viewport", str(page["width"])]
+        try:
+            resized, measured, shot = self.in_browser(session, [
+                [*viewport, str(height)], ["eval", PAGE], ["screenshot", str(overview)]])
+            if not all(answer["success"] for answer in (resized, measured, shot)):
+                raise Problem("INCONCLUSIVE: could not capture the taller overview.")
+            os.chmod(overview, 0o600)
+            print(f"overview ({height}px tall): {overview}")
+            if json.loads(measured["result"]["result"])["extra"] > 1:
+                print("  More content below the overview. Scroll to the change and use look --current.")
+        finally:
+            restored, = self.in_browser(session, [[*viewport, str(page["height"])]])
+            if not restored["success"]:
+                raise Problem("INCONCLUSIVE: could not restore the original viewport.")
 
     def failed_requests(self, requests):
         """What the page asked for and didn't get, as (problems, hosts outside the stack)."""
@@ -1467,10 +1521,12 @@ def parse(argv):
     attempt.add_argument("--reset", action="store_true", help="restore the seed first")
     attempt.add_argument("--no-diff", action="store_true", help="don't print the rows changed")
     look = commands.add_parser("look", help="open a page in a browser and print what went wrong on it")
-    look.add_argument("path")
+    target = look.add_mutually_exclusive_group(required=True)
+    target.add_argument("path", nargs="?")
+    target.add_argument("--current", action="store_true", help="inspect the open session without navigating")
     look.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
     look.add_argument("--app", help="default: the actor's own")
-    look.add_argument("--width", type=int, choices=(390, 1280), default=1280)
+    look.add_argument("--width", type=int, metavar="PX", help="320 to 3840, default 1280")
     look.add_argument("--close", action="store_true", help="close the browser afterwards")
     commands.add_parser("reset", help="put the database back to its seed")
     commands.add_parser("reseed", help="rebuild the database from the table definitions and the fixture")
@@ -1484,7 +1540,15 @@ def parse(argv):
     down.add_argument("name", nargs="?")
     down.add_argument("--stale", action="store_true", help="stacks whose worktree is gone")
     down.add_argument("--yes", action="store_true", help="remove what --stale or a name lists")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "look":
+        if args.current and args.width is not None:
+            look.error("--current preserves the open viewport. Omit --width.")
+        if args.width is None:
+            args.width = 1280
+        if not 320 <= args.width <= 3840:
+            look.error("--width must be between 320 and 3840")
+    return args
 
 
 def json_body(text):

@@ -35,6 +35,14 @@ Stay on the isolated app. A successful page load covers only the initial page.
 - For a save, enter a distinct value, submit and reopen the same record after reload. For an inline refusal, check one explanation in the dialog, edits preserved and no duplicate toast.
 - When recovery changes, reproduce the failure and use the visible recovery control. If a retry can change what appears, hold the response long enough to observe the pending state. Check the result on success and repeated failure, including what must stay unchanged. Report any state you could not exercise.
 - Check page and console errors and unexpected request failures **after** the action. An unexpected login, timeout or wrong identity leaves the action unverified.
-- Use screenshots for visual questions. Check the affected width and the actual scrolling area. Describe simulated widths separately from physical device checks. Keep captures free of sensitive data.
+- If a background action can change a record while a confirmation is open, let it finish and reread the message.
+
+## Inspect visual changes
+
+Choose a narrow and a wider viewport relevant to the change. For an edited breakpoint, check just below and above it. Use `--width` on a fresh visit. Scroll the affected area into view. Run `./code/moopa/scripts/verify look --current --as buyer` with the actual actor and app before and after the interaction. Wait for the intended state yourself. Open and inspect the images. A snapshot of the control names cannot show clipping or alignment.
+
+Find the same record again after reordering. Compare labels, neighbouring controls and tap targets relative to their card or dialog. Measure suspected movement before changing CSS. Intentional overlap or movement is normal in menus, overlays and sorted lists.
+
+If relevant assets are unverified, check the actual glyphs and fonts on an authorised private HTTPS frontend with synthetic data where available. Otherwise report the gap. Keep the verifier isolated. A substitute glyph cannot prove the configured icon fits. Keep screenshots private and distinguish simulated widths from physical devices.
 
 Report the actor, action, observed result and any gap. Follow the operator's rules for retaining the stack.
