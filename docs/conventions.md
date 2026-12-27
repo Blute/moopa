@@ -271,6 +271,7 @@ interaction when authorised. One journey can cover several rows. Skip unrelated 
 | SQL and schema | Use disposable PostgreSQL. Check a representative old row or conflicting write when relevant. |
 | Import, export or report | Inspect the actual file or rows for expected identities, totals and exclusions. |
 | Stale edits or races | Only when at risk, use independent sessions. Isolate the intended refusal reason and check which write persisted. Coordinate simultaneous requests when ordering matters. |
+| Failure, offline or retry | When the change affects recovery, reproduce the interruption. Check visible status, what stays intact and how the user recovers. Observe the retry while pending and after it settles. |
 | Layout or device | Check the affected viewport and scrolling area. Use a physical device for hardware claims. |
 
 From the project root, use the [verification CLI](verification-cli.md) where the operator permits
