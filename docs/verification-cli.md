@@ -65,6 +65,10 @@ later. Look for that with `verify sql`. Sessions and sign-in requests aren't rec
 
 ## Pages in a browser
 
+For automated UI verification, use `look` to open the running app and follow the
+[browser skill](../.agents/skills/moopa-browser/SKILL.md) through the interaction.
+A passing test against a template or mock server does not verify the application layout or wiring.
+
 `look` needs [agent-browser](https://agent-browser.dev): `npm install -g agent-browser && agent-browser install`.
 
 ```sh
@@ -79,15 +83,35 @@ It starts a fresh browser with the session `try` uses, then prints where the pag
 - sideways scrolling of the document or of the shell that holds Moopa's pages, and what sticks out. A table or other
   part that scrolls by itself is fine.
 
-Any of those makes the exit code 1. So does `INCONCLUSIVE`: a named actor was sent to sign in, the page was still
-loading after 10 seconds, or the browser didn't answer. The page wasn't checked, and that isn't a pass. A page that
-polls without a pause is always inconclusive. `anon` ending at `/login/` is an answer. Hosts outside the stack, such as
-an icon or font service, aren't reachable and are listed apart. A screenshot is saved and its path printed.
+These errors exit 1. An `INCONCLUSIVE` result also exits 1, for example if the browser cannot answer,
+a protected page redirects to login, or a fresh visit never settles within 10 seconds.
+`UNVERIFIED (assets)` means a request outside the stack failed, an active stylesheet was missing,
+or a font was loading or failed. That alone leaves the exit code at 0. Structural checks cannot prove
+an icon or typeface rendered correctly. Keep the isolated proxy closed.
 
-- `--width` is 1280 (the default) or 390. `--app` is as for `try`.
+Use `--width` from 320 to 3840 CSS pixels (default 1280). Fresh visits keep the height at 844 CSS
+pixels so breakpoint comparisons vary only the width. `--app` works as for `try`.
+Each visit saves a private viewport screenshot. When content extends below the viewport, a second
+overview temporarily increases the browser height up to 4096px and restores it. Height-sensitive
+layouts can change in the overview. For long lists or nested scrollers, scroll to the control and
+capture the viewport again.
+
+### Inspect the open page
+
+After a click, wait for the result you want to inspect, then run:
+
+```sh
+./code/moopa/scripts/verify look --current --as buyer
+```
+
+Use the same app and actor. This selects their open browser, without navigating, resizing, changing
+cookies, waiting for network idle or applying working-tree edits. Verify the displayed identity if
+you changed accounts. Console and request history can include earlier actions. Each capture gets
+its own filename so you can compare states. Start a fresh visit with a path to check a new edit.
+
 - The browser stays open to click through the page. `look` prints the command to go on with,
   `agent-browser --config <file>`. Keep its `--config`: it names the session and holds its limits. Each actor on each app
-  has a browser of its own, which the next `look` replaces. `--close` closes it afterwards, and `down` closes them all.
+  has a browser of its own, which the next fresh visit replaces. `--close` closes it afterwards, and `down` closes them all.
 - `reset` and `reseed` sign the open browsers in again on the restored database, with the roles it gives them. The page
   on show isn't reloaded.
 - The browser runs on your machine, not on the stack's closed network. It reaches only the stack's gateway, as its proxy,

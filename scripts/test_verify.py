@@ -302,12 +302,31 @@ class Stack(unittest.TestCase):
         self.assertNotEqual(outside.returncode, 0)
 
     @unittest.skipUnless(shutil.which("agent-browser"), "agent-browser isn't installed")
+    def test_current_preserves_the_open_dialog_and_original_viewport(self):
+        first = verify(self.project, "look", "/plain/", "--as", "reader", "--width", "320")
+        browser = shlex.split(re.search("Still open: (.*) snapshot -i", first)[1])
+        self.assertIn("overview (", first)
+        subprocess.run([*browser, "click", "button"], check=True, capture_output=True)
+        subprocess.run([*browser, "fill", "dialog input", "edited"], check=True, capture_output=True)
+        current = verify(self.project, "look", "--current", "--as", "reader")
+        self.assertIn("at 320px", current)
+        self.assertNotIn("overview (", current)
+        result = subprocess.check_output([*browser, "eval",
+            "JSON.stringify([innerHeight,document.querySelector('dialog[open] input').value])"], text=True)
+        self.assertEqual(json.loads(json.loads(result)), [844, "edited"])
+        shots = [Path(re.search(r"screenshot: (.*)", report)[1]) for report in (first, current)]
+        self.assertNotEqual(*shots)
+        self.assertTrue(all(path.is_file() and path.stat().st_mode & 0o777 == 0o600 for path in shots))
+        verify(self.project, "look", "--current", "--as", "reader", "--close")
+        self.assertIn("INCONCLUSIVE", verify(self.project, "look", "--current", "--as", "reader", ok=False))
+
+    @unittest.skipUnless(shutil.which("agent-browser"), "agent-browser isn't installed")
     def test_a_page_is_checked_in_a_browser(self):
         faulty = verify(self.project, "look", "/faulty/", "--as", "writer", "--width", "390", ok=False)
         for expected in ("console: Sample console error", "page error: Error: Sample page error",
                          "HTTP 404: GET http://hub.localhost", "of main.moo-shell-content, from div#wide\n",
                          "wrong address, not one of this stack's apps: GET http://hub.localhost:59999/b.png",
-                         "Not loaded from outside the stack: assets.invalid"):
+                         "UNVERIFIED (assets)", "Not loaded from outside the stack: assets.invalid"):
             self.assertIn(expected, faulty)
         self.assertIn("no console errors", verify(self.project, "look", "/plain/", "--as", "writer", "--width", "390"))
         self.assertIn('/login/ "Sign in', verify(self.project, "look", "/plain/", "--as", "anon", "--close"))
