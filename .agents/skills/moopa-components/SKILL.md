@@ -350,6 +350,8 @@ Load SortableJS once in the route. Put the component on the rows' parent; each r
 
 ### Admin list
 
+Use the [matching route](../moopa-routes/SKILL.md#simple-admin-crud) for simple lists. Include `x-text="error"` in each dialog to handle marked refusals inline. Without that binding the refusal also triggers a toast.
+
 A simple admin screen: filtered records, an edit dialog and a delete dialog. State: `records`, `filters` (every change reloads), `current_record`, `action_status` (`'Loading…'`, `'Saving…'`, `'Deleting…'` or `''`) and `error` (the server's message from a failed save or delete). Methods: `load()`, `resetFilters()`, `openNew()`, `openEdit(record)`, `closeEdit()`, `save()`, `openDelete(record)`, `confirmDelete()`.
 
 The route's endpoints: `load` (`request.data.filters`, returns the array), `new` (a blank record; or pass `blank: () => ({ ... })`), optional `read` (`url.id`, the full record before editing), `save` (the record) and `delete` (`url.id`). Rename any with `endpoints: { load: 'list' }`. `persist: 'key'` keeps the filters for the browser tab.
@@ -376,8 +378,9 @@ The route's endpoints: `load` (`request.data.filters`, returns the array), `new`
         <button type="button" class="btn" @click="closeEdit()">Cancel</button>
         <button type="button" class="btn btn-primary" @click="save()" :disabled="!!action_status">Save</button>
     </dialog>
-    <dialog class="modal" x-ref="deleteDialog">
+    <dialog class="modal" x-ref="deleteDialog" @close="error = ''">
         <p>Delete <strong x-text="current_record.name"></strong>?</p>
+        <div class="alert alert-danger" x-show="error" x-text="error"></div>
         <button type="button" class="btn" @click="$refs.deleteDialog.close()">Cancel</button>
         <button type="button" class="btn btn-danger-solid" @click="confirmDelete()" :disabled="!!action_status">Delete</button>
     </dialog>

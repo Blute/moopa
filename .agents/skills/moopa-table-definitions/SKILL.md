@@ -5,11 +5,9 @@ description: Generate Moopa table definition CFC files for database schema and U
 
 # Moopa Table Definitions
 
-Table definitions in Moopa serve dual purposes:
-1. **Database schema** - Synced to PostgreSQL via `/schema/` route
-2. **Default UI form behaviour** - Read by `<cf_table_controls>` and rendered through `<cf_control>`
-
-For control runtime architecture, also use the `moopa-controls` skill. Control CFM templates render markup only; shared Alpine behaviour belongs in `/code/www/_static/js/controls.js`.
+Table definitions describe the PostgreSQL schema. Build new forms inline using
+[Moopa components](../moopa-components/SKILL.md). The control metadata below supports
+existing legacy forms only. Consult [legacy controls](../moopa-controls/SKILL.md) when maintaining those.
 
 ## Table Definition Structure
 
@@ -105,7 +103,7 @@ Table definitions live in `code/shared/tables/{table_name}.cfc` or `code/apps/{a
 }
 ```
 
-## HTML Control Settings
+## Legacy HTML Control Settings
 
 The `html` block configures how fields render in forms:
 
@@ -301,7 +299,7 @@ Use the `indexes` block only for composite indexes or non-btree types:
 
 ## Using in Forms
 
-### cf_table_controls
+### Legacy cf_table_controls
 
 `<cf_table_controls>` renders an explicit list of fields from a table definition. It is intentionally strict: every requested field must exist, and missing fields should be fixed rather than silently skipped.
 

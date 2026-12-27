@@ -1091,7 +1091,7 @@ class Stack(Run):
                     self.close_browser(session)
                     print(f"Closed the browser of {actor} on {app}: {problem}")
 
-    def look(self, path, *, actor, app, width, close):
+    def look(self, path, *, actor, app, width, close, expect_refusal=None):
         if not shutil.which("agent-browser"):
             raise Problem("look needs agent-browser: npm install -g agent-browser && agent-browser install")
         self.require_running()
@@ -1121,12 +1121,12 @@ class Stack(Run):
                 "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
             if not current:
                 self.stop_browser(session)
-            return self.inspect_page(session, start, actor, app, path, close)
+            return self.inspect_page(session, start, actor, app, path, close, expect_refusal)
         finally:
             if close:
                 self.close_browser(session)
 
-    def inspect_page(self, session, start, actor, app, path, close):
+    def inspect_page(self, session, start, actor, app, path, close, expect_refusal):
         # Keep successive observations separate, including two states at the same width.
         picture = self.path / f"{session}-{time.time_ns()}.png"
         answers = self.in_browser(session, [
@@ -1141,7 +1141,28 @@ class Stack(Run):
         if url.scheme != "http" or url.netloc != f"{app}.localhost:{self.state['port']}":
             raise Problem("INCONCLUSIVE: browser is not on the requested app.")
         width = page["width"]
-        problems, outside = self.failed_requests(network["result"]["requests"])
+        requests = network["result"]["requests"]
+        missing_refusal = False
+        if expect_refusal:
+            # Network history spans the visit. Only the last call to this endpoint on
+            # the current page can satisfy the expectation. Keep every other failure.
+            match = None
+            for request in reversed(requests):
+                target = urlsplit(request["url"])
+                if (target[:3] == url[:3] and request["method"] in ("GET", "POST")
+                        and parse_qs(target.query).get("X-Endpoint") == [expect_refusal]):
+                    match = request
+                    break
+            headers = (match or {}).get("responseHeaders") or {}
+            if match and match.get("status") == 409 and any(
+                    k.lower() == "x-refusal" and v == "true" for k, v in headers.items()):
+                print("  Expected marked refusal (409). Check the message and resulting state.")
+                requests = [r for r in requests if r is not match]
+            else:
+                missing_refusal = True
+        problems, outside = self.failed_requests(requests)
+        if missing_refusal:
+            problems.append("Expected a marked 409 from the specified endpoint on this page.")
         problems = ["console: " + message["text"] for message in console["result"]["messages"]
                     if message["type"] == "error"] + [
                     "page error: " + error["text"] for error in errors["result"]["errors"]] + problems
@@ -1527,6 +1548,7 @@ def parse(argv):
     look.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
     look.add_argument("--app", help="default: the actor's own")
     look.add_argument("--width", type=int, metavar="PX", help="320 to 3840, default 1280, fixed height 844")
+    look.add_argument("--expect-refusal", metavar="ENDPOINT", help="expect a marked 409 on the current page")
     look.add_argument("--close", action="store_true", help="close the browser afterwards")
     commands.add_parser("reset", help="put the database back to its seed")
     commands.add_parser("reseed", help="rebuild the database from the table definitions and the fixture")
@@ -1542,6 +1564,8 @@ def parse(argv):
     down.add_argument("--yes", action="store_true", help="remove what --stale or a name lists")
     args = parser.parse_args(argv)
     if args.command == "look":
+        if args.expect_refusal is not None and (not args.current or not args.expect_refusal.strip()):
+            look.error("--expect-refusal needs --current and an endpoint name")
         if args.current and args.width is not None:
             look.error("--current preserves the open viewport. Omit --width.")
         if args.width is None:
@@ -1590,7 +1614,8 @@ def run(args):
                                  form=form_body(args.form) if args.form else None,
                                  reset=args.reset, diff=not args.no_diff)
         if args.command == "look":
-            return stack.look(args.path, actor=args.actor, app=args.app, width=args.width, close=args.close)
+            return stack.look(args.path, actor=args.actor, app=args.app, width=args.width, close=args.close,
+                              expect_refusal=args.expect_refusal)
         stack.require_running()
         if args.command == "sql":
             query = args.query if args.query is not None else sys.stdin.read()

@@ -85,10 +85,10 @@ Direct fields of the table itself are the same in every mode; only links differ.
 
 ## Dynamic WHERE Clauses
 
-Always use `WHERE 1=1` as base for conditional appending:
+For several optional conditions use `WHERE 1=1` as base for conditional appending:
 
 ```cfml
-<cfparam name="request.data.filter" default="#{}#" />
+<cfparam name="request.data.filters" default="#{}#" />
 
 <cfquery name="qData">
 SELECT COALESCE(array_to_json(array_agg(row_to_json(data)))::text, '[]') AS recordset
@@ -97,18 +97,18 @@ FROM (
     FROM orders
     WHERE 1=1
     
-    <cfif len(request.data.filter.status?:'')>
-        AND status = <cfqueryparam cfsqltype="varchar" value="#request.data.filter.status#" />
+    <cfif len(request.data.filters.status?:'')>
+        AND status = <cfqueryparam cfsqltype="varchar" value="#request.data.filters.status#" />
     </cfif>
     
-    <cfif len(request.data.filter.customer_id?:'')>
-        AND customer_id = <cfqueryparam cfsqltype="other" value="#request.data.filter.customer_id#" />
+    <cfif len(request.data.filters.customer_id?:'')>
+        AND customer_id = <cfqueryparam cfsqltype="other" value="#request.data.filters.customer_id#" />
     </cfif>
     
-    <cfif len(request.data.filter.date_from?:'') AND len(request.data.filter.date_to?:'')>
+    <cfif len(request.data.filters.date_from?:'') AND len(request.data.filters.date_to?:'')>
         AND order_date BETWEEN 
-            <cfqueryparam cfsqltype="date" value="#request.data.filter.date_from#" />
-            AND <cfqueryparam cfsqltype="date" value="#request.data.filter.date_to#" />
+            <cfqueryparam cfsqltype="date" value="#request.data.filters.date_from#" />
+            AND <cfqueryparam cfsqltype="date" value="#request.data.filters.date_to#" />
     </cfif>
     
     ORDER BY order_date DESC
@@ -178,8 +178,8 @@ WITH filtered AS (
     SELECT #application.lib.db.select(table_name="products")#
     FROM products
     WHERE 1=1
-    <cfif len(request.data.filter.category?:'')>
-        AND category = <cfqueryparam cfsqltype="varchar" value="#request.data.filter.category#" />
+    <cfif len(request.data.filters.category?:'')>
+        AND category = <cfqueryparam cfsqltype="varchar" value="#request.data.filters.category#" />
     </cfif>
 ),
 counted AS (
