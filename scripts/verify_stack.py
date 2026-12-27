@@ -397,7 +397,9 @@ class Stack(Run):
         self.ids, self.state = {}, {}
         if (self.path / "state.json").is_file():
             state = json.loads((self.path / "state.json").read_text())
-            self.state = state if state.get("tool") == TOOL else {"browsers": state.get("browsers", {})}
+            self.state = state if state.get("tool") == TOOL else {
+                # Browser cleanup can save state before a rebuild finishes. Preserve the ownership check.
+                "worktree": state.get("worktree"), "browsers": state.get("browsers", {})}
 
     def save_state(self, **changes):
         self.state |= changes | {"tool": TOOL}
@@ -1036,10 +1038,18 @@ class Stack(Run):
         while session in (self.open_browsers() or ()) and time.monotonic() < deadline:
             time.sleep(.05)
 
+    def browser_name(self, app, actor):
+        # Both names can contain hyphens. Prefix the app length to keep the boundary unambiguous.
+        return f"{self.name}-{len(app)}-{app}-{actor}"
+
     def close_browser(self, session):
         """Close a browser look opened: one recorded under exactly the name this stack gives it."""
         browsers = self.state.get("browsers", {})
-        if session == f"{self.name}-{'-'.join(browsers.get(session, []))}":
+        if session not in browsers:
+            return
+        app, actor = browsers[session]
+        # Also retire sessions recorded before the naming change.
+        if session in (self.browser_name(app, actor), f"{self.name}-{app}-{actor}"):
             self.stop_browser(session)
             self.save_state(browsers={name: who for name, who in browsers.items() if name != session})
 
@@ -1070,20 +1080,22 @@ class Stack(Run):
         app = self.choose(actor, app)
         visitor = self.visitor(actor, app)
         address = visitor.origin + visitor.encode(path)
-        session = f"{self.name}-{app}-{actor}"
-        picture = self.path / f"{app}-{actor}-{width}.png"
+        session = self.browser_name(app, actor)
+        picture = self.path / f"{session}-{width}.png"
         self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
-        # The only way out is the stack's gateway, whatever address is asked for.
-        self.browser_settings(session, {
-            "proxy": f"http://127.0.0.1:{self.state['port']}", "proxyBypass": "<-loopback>",
-            "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
-        self.stop_browser(session)  # Nothing an earlier page cached, stored or left running counts.
-        answers = self.in_browser(session, [
-            ["set", "viewport", str(width), "844" if width < 600 else "800"], *self.cookie_steps(visitor),
-            ["open", address], ["wait", "--load", "networkidle", "--timeout", "10000"], ["eval", PAGE],
-            ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]])
-        if close:
-            self.close_browser(session)
+        try:
+            # The only way out is the stack's gateway, whatever address is asked for.
+            self.browser_settings(session, {
+                "proxy": f"http://127.0.0.1:{self.state['port']}", "proxyBypass": "<-loopback>",
+                "allowedDomains": [f"{app}.localhost" for app in self.settings["apps"]]})
+            self.stop_browser(session)  # Nothing an earlier page cached, stored or left running counts.
+            answers = self.in_browser(session, [
+                ["set", "viewport", str(width), "844" if width < 600 else "800"], *self.cookie_steps(visitor),
+                ["open", address], ["wait", "--load", "networkidle", "--timeout", "10000"], ["eval", PAGE],
+                ["screenshot", str(picture), "--full"], ["console"], ["errors"], ["network", "requests"]])
+        finally:
+            if close:
+                self.close_browser(session)
         opened, idle, page, shot, console, errors, network = answers[-7:]
         failed = next((answer for answer in (opened, page, console, errors, network) if not answer["success"]), None)
         if failed:
@@ -1109,7 +1121,7 @@ class Stack(Run):
         if not problems and not unsure:
             print("  no console errors, page errors, failed requests or sideways scrolling")
         if outside:
-            print("Not loaded from outside the stack: " + ", ".join(sorted(outside)))
+            print("Not loaded from outside the stack: " + self.hide(", ".join(sorted(outside))))
         if shot["success"]:
             os.chmod(picture, 0o600)
             print(f"screenshot: {picture}")
@@ -1137,7 +1149,7 @@ class Stack(Run):
             elif re.search(r"(^|\.)localhost$|^127\.|^::1$", parts.hostname or ""):
                 problems.append(f"wrong address, not one of this stack's apps: {what}")
             elif not status or status >= 400:
-                outside.add(parts.netloc)
+                outside.add(parts.hostname or "(unknown host)")
         return problems, outside
 
     def report(self, visitor, actor, app, path, status, body, elapsed):
