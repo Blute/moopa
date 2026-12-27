@@ -1111,7 +1111,7 @@ class Stack(Run):
         else:
             visitor = self.visitor(actor, app)
             address = visitor.origin + visitor.encode(path)
-            start = [["set", "viewport", str(width), "844" if width < 600 else "800"],
+            start = [["set", "viewport", str(width), "844"],
                      *self.cookie_steps(visitor), ["open", address],
                      ["wait", "--load", "networkidle", "--timeout", "10000"]]
             self.save_state(browsers=self.state.get("browsers", {}) | {session: [app, actor]})
@@ -1526,7 +1526,7 @@ def parse(argv):
     target.add_argument("--current", action="store_true", help="inspect the open session without navigating")
     look.add_argument("--as", dest="actor", required=True, metavar="ACTOR", help="an actor in the cast, or anon")
     look.add_argument("--app", help="default: the actor's own")
-    look.add_argument("--width", type=int, metavar="PX", help="320 to 3840, default 1280")
+    look.add_argument("--width", type=int, metavar="PX", help="320 to 3840, default 1280, fixed height 844")
     look.add_argument("--close", action="store_true", help="close the browser afterwards")
     commands.add_parser("reset", help="put the database back to its seed")
     commands.add_parser("reseed", help="rebuild the database from the table definitions and the fixture")

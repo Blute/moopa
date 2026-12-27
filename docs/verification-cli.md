@@ -85,7 +85,8 @@ a protected page redirects to login, or a fresh visit never settles within 10 se
 or a font was loading or failed. That alone leaves the exit code at 0. Structural checks cannot prove
 an icon or typeface rendered correctly. Keep the isolated proxy closed.
 
-Use `--width` from 320 to 3840 CSS pixels (default 1280). `--app` works as for `try`.
+Use `--width` from 320 to 3840 CSS pixels (default 1280). Fresh visits keep the height at 844 CSS
+pixels so breakpoint comparisons vary only the width. `--app` works as for `try`.
 Each visit saves a private viewport screenshot. When content extends below the viewport, a second
 overview temporarily increases the browser height up to 4096px and restores it. Height-sensitive
 layouts can change in the overview. For long lists or nested scrollers, scroll to the control and
