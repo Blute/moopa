@@ -43,12 +43,27 @@ def snapshot(repo, revision, destination, *paths):
                 files.extract(member, destination, filter="data")
 
 
+def hub_env(database, password, key, origin, **extra):
+    """The disposable Hub's environment: synthetic values only, never a project's .env."""
+    return dict(
+        APP_NAME="hub", APP_ENVIRONMENT="development", BASE_URL=origin,
+        HUB_BASE_URL=origin, SYSADMIN_EMAIL="admin@example.com", DEPLOY_KEY=key,
+        PROJECT_DSN_HOST=database, PROJECT_DSN_PORT="5432",
+        PROJECT_DSN_DATABASE="verification", PROJECT_DSN_USERNAME="postgres",
+        PROJECT_DSN_PASSWORD=password, RUSTCFML_WEBROOT="/var/www/code/www",
+        RUSTCFML_MODE="production", RUSTCFML_PORT="80",
+        CLOUDFLARE_ASSETS_BASE_URL="https://assets.invalid",
+        CLOUDFLARE_ASSETS_SIGNING_KEY_B64=base64.b64encode(secrets.token_bytes(32)).decode(),
+    ) | extra
+
+
 class Run:
     def __init__(self, name):
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
             raise ValueError("Use a short lowercase run name")
         self.path = ROOT / name
         self.name = "moopa-verify-" + name
+        self.code = self.path / "code"
 
     def _record(self, key, value):
         (self.path / key).write_text(value)
@@ -75,13 +90,28 @@ class Run:
             raise ValueError("Wrong container or network")
         return cid
 
-    def _start(self, key, image, env, *options):
+    def _visitor(self):
+        return Session(self)
+
+    def _start(self, key, image, env, *options, args=(), networks=()):
         cid = docker("create", "--pull=never", "--name", self.name + "-" + key,
                      "--network", self._network(), "--label", LABEL + "=" + self.name,
-                     "--env-file", "/dev/stdin", *options, image,
+                     "--env-file", "/dev/stdin", *options, image, *args,
                      data="".join(f"{k}={v}\n" for k, v in env.items()))
         self._record(key, cid)
+        for network in networks:
+            docker("network", "connect", network, cid)
         docker("start", cid)
+
+    def _database_ready(self, cid):
+        for _ in range(80):
+            try:
+                docker("exec", cid, "pg_isready", "-h", "127.0.0.1",
+                       "-U", "postgres", "-d", "verification")
+                return
+            except RuntimeError:
+                time.sleep(.25)
+        raise RuntimeError("Database did not become ready")
 
     def sql(self, statements):
         return docker("exec", "-i", self._container("db"), "psql", "-XqAt",
@@ -115,29 +145,13 @@ class Run:
         password = secrets.token_hex(32)
         self._start("db", database_image, dict(POSTGRES_DB="verification",
                     POSTGRES_PASSWORD=password), "--tmpfs", "/var/lib/postgresql:rw")
-        for _ in range(80):
-            try:
-                docker("exec", self._id("db"), "pg_isready", "-h", "127.0.0.1",
-                       "-U", "postgres", "-d", "verification")
-                break
-            except RuntimeError:
-                time.sleep(.25)
-        else:
-            raise RuntimeError("Database did not become ready")
+        self._database_ready(self._id("db"))
         if not first_run:
             for script in ("config/sql/moopa_init.sql", "code/moopa/config/init/cloudflare.sql"):
                 self.sql((self.path / script).read_text())
         key = secrets.token_hex(32)
-        self._start("hub", hub_image, dict(
-            APP_NAME="hub", APP_ENVIRONMENT="development", BASE_URL=ORIGIN,
-            HUB_BASE_URL=ORIGIN, SYSADMIN_EMAIL="admin@example.com", DEPLOY_KEY=key,
-            PROJECT_DSN_HOST=self.name + "-db", PROJECT_DSN_PORT="5432",
-            PROJECT_DSN_DATABASE="verification", PROJECT_DSN_USERNAME="postgres",
-            PROJECT_DSN_PASSWORD=password, RUSTCFML_WEBROOT="/var/www/code/www",
-            RUSTCFML_MODE="production", RUSTCFML_PORT="80",
-            CLOUDFLARE_ASSETS_BASE_URL="https://assets.invalid",
-            CLOUDFLARE_ASSETS_SIGNING_KEY_B64=base64.b64encode(secrets.token_bytes(32)).decode(),
-        ), "-v", str(code) + ":/var/www/code:ro", "--tmpfs", "/var/www/code/www/logs:mode=1777")
+        self._start("hub", hub_image, hub_env(self.name + "-db", password, key, ORIGIN),
+                    "-v", str(code) + ":/var/www/code:ro", "--tmpfs", "/var/www/code/www/logs:mode=1777")
         docker("exec", self._container("hub"), "curl", "--version")
         if first_run:
             self._first_run(key, manifest.get("icons"))
@@ -220,10 +234,10 @@ class Run:
 
     def _preview(self, key, *, initial=False):
         # An unfinalised starter redirects the root before Moopa sees the request.
-        path = "/setup/" if (self.path / "code/shared/lib/setup_gate.cfc").exists() else "/"
+        path = "/setup/" if (self.code / "shared/lib/setup_gate.cfc").exists() else "/"
         for _ in range(40):
             try:
-                status, body = Session(self).request(path + "?deploy=" + key)
+                status, body = self._visitor().request(path + "?deploy=" + key)
             except RuntimeError:
                 time.sleep(.25)
                 continue

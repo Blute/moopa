@@ -22,7 +22,7 @@ Where two layers disagree, the later, more specific one wins.
 Before a cross-project change, identify who should receive it and how.
 
 - **Framework** — reusable behaviour, conventions, [agent skills](agent-skills.md) and
-  [verification tools](disposable.md) travel with the project's pinned `code/moopa` revision.
+  [verification tools](verification-cli.md) travel with the project's pinned `code/moopa` revision.
 - **Starter** — the creator and defaults for new projects. Existing projects need an explicit update.
 - **Shared hosting**, where used — reusable provisioning, operator tools and policy templates.
 - **Operator infrastructure** — one operator's settings, workloads and master policy. Distribute reviewed

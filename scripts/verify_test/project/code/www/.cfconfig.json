@@ -1,0 +1,55 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 80,
+    "webroot": "/var/www/code/www",
+    "maxRequestBodySize": 104857600,
+    "fallback": {
+      "template": "_moopa.cfm",
+      "routeParam": "route"
+    }
+  },
+  "runtime": {
+    "locale": "en-AU",
+    "timezone": "Etc/UTC",
+    "dotNotationUpperCase": false,
+    "applicationTimeout": "1,0,0,0",
+    "sessionTimeout": "0,8,0,0"
+  },
+  "datasources": {
+    "project": {
+      "driver": "postgresql",
+      "host": "${PROJECT_DSN_HOST}",
+      "port": "${PROJECT_DSN_PORT}",
+      "database": "${PROJECT_DSN_DATABASE}",
+      "username": "${PROJECT_DSN_USERNAME}",
+      "password": "${PROJECT_DSN_PASSWORD}",
+      "connectionTimeout": 30,
+      "default": true
+    }
+  },
+  "debugging": {
+    "enabled": true,
+    "showFromIPs": [],
+    "urlTrigger": { "enabled": true, "param": "debug", "value": "${DEBUG_KEY:}" }
+  },
+  "mappings": {
+    "/moopa": "/var/www/code/moopa",
+    "/apps": "/var/www/code/apps",
+    "/shared": "/var/www/code/shared"
+  },
+  "sessionStorage": "${SESSION_STORAGE:sessions}",
+  "caches": {
+    "sessions": {
+      "provider": "datasource",
+      "storage": true,
+      "properties": {
+        "datasource": "project",
+        "table": "cf_session_data_rcfml"
+      }
+    }
+  },
+  "session": {
+    "reapIntervalSecs": 0
+  }
+}

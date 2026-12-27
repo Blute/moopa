@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Check working-tree changes against this worktree's own disposable stack. See docs/verification-cli.md."""
+import sys
+
+if sys.version_info < (3, 12):
+    sys.exit("verify needs Python 3.12 or later; this is Python %d.%d (%s). Install a newer one and put it "
+             "first on PATH, or name it: python3.12 code/moopa/scripts/verify ..."
+             % (sys.version_info[0], sys.version_info[1], sys.executable))
+
+sys.dont_write_bytecode = True  # Keep the submodule's checkout clean.
+from verify_stack import main  # noqa: E402
+
+sys.exit(main())
