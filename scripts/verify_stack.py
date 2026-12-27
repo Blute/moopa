@@ -1149,7 +1149,7 @@ class Stack(Run):
             match = None
             for request in reversed(requests):
                 target = urlsplit(request["url"])
-                if (target[:3] == url[:3] and request["method"] == "POST"
+                if (target[:3] == url[:3] and request["method"] in ("GET", "POST")
                         and parse_qs(target.query).get("X-Endpoint") == [expect_refusal]):
                     match = request
                     break
@@ -1162,7 +1162,7 @@ class Stack(Run):
                 missing_refusal = True
         problems, outside = self.failed_requests(requests)
         if missing_refusal:
-            problems.append("Expected a marked 409 from the specified POST endpoint on this page.")
+            problems.append("Expected a marked 409 from the specified endpoint on this page.")
         problems = ["console: " + message["text"] for message in console["result"]["messages"]
                     if message["type"] == "error"] + [
                     "page error: " + error["text"] for error in errors["result"]["errors"]] + problems

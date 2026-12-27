@@ -106,7 +106,8 @@ After a click, wait for the result you want to inspect, then run:
 
 For a deliberate business refusal, start a fresh visit, submit once and use
 `look --current --as buyer --expect-refusal save` (replace `save` with the endpoint).
-The last POST to that endpoint on the current page must return 409 with `X-Refusal: true`.
+The last GET or POST to that endpoint on the current page must return 409 with `X-Refusal: true`.
+For example, use `--expect-refusal delete` for an adminList delete sent with an ID and no body.
 Earlier failures still count. Check the visible reason and unchanged state yourself.
 Browser history cannot tell which click made the request.
 
