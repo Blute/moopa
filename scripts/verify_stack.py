@@ -178,6 +178,8 @@ def run_name(worktree):
 
 def read_settings(worktree):
     path = worktree / "config/verification.json"
+    if not path.resolve().is_relative_to(worktree):
+        raise Problem("config/verification.json leads outside the project.")
     try:
         given = json.loads(path.read_text()) if path.exists() else {}
     except ValueError as error:
@@ -251,11 +253,11 @@ def check_context(worktree):
     prune = all(excludes for excludes, _ in rules)
     for folder, folders, names in os.walk(worktree):
         here = Path(folder).relative_to(worktree)
-        folders[:] = [name for name in folders if name != ".git" and not (prune and ignored((here / name).as_posix()))]
+        folders[:] = [name for name in folders if not (prune and ignored((here / name).as_posix()))]
         for name in names:
             path = (here / name).as_posix()
             if is_environment_file(name) and not ignored(path):
-                raise Problem(f"Refusing to build: Docker would be sent {path}. Add **/.env* to "
+                raise Problem(f"Refusing to build: Docker would be sent {path}. Exclude this path in "
                               + ("Dockerfile.dockerignore, which replaces .dockerignore."
                                  if (worktree / "Dockerfile.dockerignore").exists() else ".dockerignore."))
 
@@ -500,7 +502,7 @@ class Stack(Run):
     def copy_database(self, source, target):
         # Nothing may be connected to the source, and nothing may reconnect while it is copied.
         self.psql(f"""ALTER DATABASE {source} ALLOW_CONNECTIONS false;
-            SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{source}';
+            SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '{source}';
             DROP DATABASE IF EXISTS {target} WITH (FORCE);
             CREATE DATABASE {target} TEMPLATE {source} STRATEGY FILE_COPY;""", "postgres", "copy the database")
 
@@ -516,7 +518,10 @@ class Stack(Run):
             here = Path(folder)
             if here == self.code / "www":
                 folders[:] = [name for name in folders if name != "logs"]
-            folders[:] = [name for name in folders if name not in (".git", "node_modules")]
+            # The engine can read the whole mount, including folders omitted from change tracking.
+            track = not {".git", "node_modules"}.intersection(here.relative_to(self.code).parts)
+            if here.is_relative_to(framework):
+                track = track and here.relative_to(framework).parts[:1] not in (("scripts",), ("docs",), (".agents",))
             for name in names + folders:
                 path = here / name
                 info = path.lstat()
@@ -530,13 +535,16 @@ class Stack(Run):
                 if not os.access(path, os.R_OK) or everyone and info.st_mode & public != public:
                     raise Unreadable(f"The engine can't read {path.relative_to(self.worktree)} "
                                      f"(as user {ENGINE_UID}). Fix its permissions, or run verify up again.")
-            if here == framework:
-                folders[:] = [name for name in folders if name not in ("scripts", "docs", ".agents")]
+            if not track:
+                continue
             for name in names:
                 path = here / name
                 if path.suffix in (".cfc", ".json") or path == framework / "config/init/cloudflare.sql":
                     files[str(path.relative_to(self.worktree))] = path
-        for path in [*(self.worktree / "config/sql").rglob("*.sql"),
+        sql = self.worktree / "config/sql"
+        if not sql.resolve().is_relative_to(self.worktree):
+            raise Problem("config/sql leads outside the project. Only the project's own SQL is run.")
+        for path in [*sql.rglob("*.sql"),
                      *([self.worktree / self.settings["fixture"]] if self.settings["fixture"] else [])]:
             if path.is_symlink():
                 check_link(path, self.worktree, "Only the project's own SQL is run.")
@@ -546,8 +554,13 @@ class Stack(Run):
             info = path.stat()
             stamp = [info.st_mtime_ns, info.st_size]
             old = before.get(name)
-            result[name] = old if old and old[:2] == stamp else [
-                *stamp, hashlib.sha256(path.read_bytes()).hexdigest()]
+            if path.is_symlink():
+                # Retargeting can preserve both size and mtime, even for different contents.
+                digest = hashlib.sha256(os.fsencode(os.readlink(path)) + b"\0" + path.read_bytes())
+                result[name] = [*stamp, digest.hexdigest()]
+            else:
+                result[name] = old if old and old[:2] == stamp else [
+                    *stamp, hashlib.sha256(path.read_bytes()).hexdigest()]
         return result
 
     def configure(self):
@@ -1246,15 +1259,23 @@ def net_changes(rows):
         def key(values):
             return contents({name: values.get(name) for name in pk} if pk else values)
 
-        if before is None:
-            entry = gone.pop(key(after), None)
-        else:
+        entry = None
+        if before is not None:
             same = live.get(contents(before))
             entry = same.pop() if same else None
             if entry is None and pk and (key(before) in held or key(before) in gone):
                 unclear[table] = True
             elif pk:
                 held.pop(key(before), None)
+        # An inserted row may return to a deleted key through a later UPDATE.
+        if after is not None and (entry is None and before is None or entry is not None and entry["before"] is None):
+            matches = gone.get(key(after))
+            if matches:
+                if entry is not None:
+                    entry["after"] = None
+                entry = matches.pop()
+                if not matches:
+                    del gone[key(after)]
         if entry is None:
             entry = {"table": table, "pk": list(pk or ()), "before": before, "after": None}
             entries.append(entry)
@@ -1264,7 +1285,7 @@ def net_changes(rows):
             if pk:
                 held[key(after)] = entry
         elif entry["before"] is not None:
-            gone[key(entry["before"])] = entry
+            gone.setdefault(key(entry["before"]), []).append(entry)
     return ([entry for entry in entries if entry["table"] not in unclear and (entry["before"], entry["after"]) != (None, None)],
             truncated, list(unclear))
 

@@ -63,6 +63,11 @@ class Rows(unittest.TestCase):
         self.assertIn("db: 2 rows changed", verify_stack.describe_changes(twice))
         self.assertIn("db: 1 row changed", verify_stack.describe_changes(
             twice + [self.row("DELETE", {"x": "a"}, None, pk=())]))
+        deleted = self.row("DELETE", {"x": "a"}, None, pk=())
+        self.assertEqual(verify_stack.describe_changes([deleted, deleted, *twice]).count("written, no net change"), 2)
+        self.assertIn("db: 1 row changed", verify_stack.describe_changes([
+            self.row("DELETE", {"id": 1}, None), self.row("INSERT", None, {"id": 2}),
+            self.row("UPDATE", {"id": 2}, {"id": 1})]))
         truncate = dict(table_name="note", op="TRUNCATE", pk=None, old_row=None, new_row=None)
         output = verify_stack.describe_changes([self.row("INSERT", None, {"id": 1}), truncate,
                                                 self.row("INSERT", None, {"id": 2})])
@@ -113,6 +118,7 @@ class Context(unittest.TestCase):
 
         root, nested, example = {".env": ""}, {"docker/dev/.env.local": ""}, {".env.example": ""}
         self.assertFalse(refused(example))
+        self.assertTrue(refused({".git/local.env": ""}))
         for rules, files, expected in (("", root, True), (".env", root, False), (".env*", nested, True),
                                        ("**/.env*", nested, False), ("**/.env*\n!docker/dev", nested, True),
                                        ("docker", nested, False)):

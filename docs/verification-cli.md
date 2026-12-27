@@ -155,7 +155,7 @@ route file.
 Before building, `verify` checks that Docker would not be sent an environment file (`.env`, `.env.local`,
 `production.env` and the like, but not `.env.example`) from anywhere in the project. If it would, the command names the
 file and stops. `.dockerignore` decides, or `Dockerfile.dockerignore`, which replaces it. A plain `.env` line covers the
-project's root only: write `**/.env*`.
+project's root only. Exclude the reported path, or use separate `**/.env*` and `**/*.env` lines for common lowercase names.
 
 Keep the settings file, and Moopa's `scripts`, `docs` and `.agents`, out of the image with `.dockerignore`.
 
