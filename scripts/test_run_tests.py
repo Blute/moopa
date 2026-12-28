@@ -163,6 +163,10 @@ class Runs(unittest.TestCase):
         table.write_text(text.replace('"body": {', '"colour": { "type": "text" }, "body": {'))
         self.assertIn("new schema", self.run_tests("notes"))
         self.assertIn("saved schema", self.run_tests("notes"))
+        # A saved server that no longer starts is made again.
+        saved = max((Path.home() / ".cache/moopa-tests/schemas").glob("*.tar"), key=lambda path: path.stat().st_mtime)
+        os.truncate(saved, 100_000)
+        self.assertIn("new schema", self.run_tests("notes"))
         # What a definition calls isn't in the key, so the saved schema is compared with the definitions as well.
         Path(self.project / "code/shared/lib/words.cfc").write_text('<cfcomponent><cffunction name="init"><cfreturn this /></cffunction></cfcomponent>')
         self.addCleanup((self.project / "code/shared/lib/words.cfc").unlink)

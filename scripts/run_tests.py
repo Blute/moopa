@@ -1,8 +1,10 @@
 """The runner behind scripts/test. See docs/testing.md.
 
 Each run has its own PostgreSQL in memory, on a Docker network with no way out. The schema is made once and each
-server test file gets a copy of that database and an engine process of its own."""
+server test file gets a copy of that database and an engine process of its own. The engines share one container:
+starting a container for each file takes longer than most files do."""
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import fcntl
@@ -30,7 +32,11 @@ KINDS = {".server.cfm": "server", ".script.mjs": "script"}
 # A file of one of these types in a feature's folder is either a test or a mistake: it would never run.
 CODE = (".cfm", ".mjs", ".cjs", ".js")
 MARK = "MOOPA_TEST "
-SAVED_SCHEMAS = 10
+PROCESS = "MOOPA_PROCESS "
+SAVED = CACHE / "schemas"  # A stopped PostgreSQL server each, about 50 MB. The database container sees only this folder.
+SAVED_SCHEMAS = 5
+SPARE_COPIES = 4
+KEPT_COPIES = 20
 MEMORY_EACH = 400 * 1024 ** 2  # An engine, its connections and its copy of the database, with room to spare.
 SLOW = 6
 NEW_SEED = -1
@@ -170,6 +176,7 @@ def clear_dead_runs():
 @contextmanager
 def new_run():
     (CACHE / "runs").mkdir(mode=0o700, parents=True, exist_ok=True)
+    SAVED.mkdir(mode=0o700, exist_ok=True)
     name = "moopa-test-" + secrets.token_hex(6)
     path = CACHE / "runs" / name
     # Locked under another name first, so nobody ever finds it unlocked.
@@ -189,8 +196,8 @@ def new_run():
 
 
 def default_jobs():
-    """Half the processors, as two threads share a core, and no more than the free memory holds."""
-    jobs = max(1, (os.cpu_count() or 2) // 2)
+    """Three quarters of the processors, as the database needs some, and no more than the free memory holds."""
+    jobs = max(1, (os.cpu_count() or 2) * 3 // 4)
     try:
         free = int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) * 1024
         jobs = min(jobs, max(1, free // MEMORY_EACH))
@@ -238,7 +245,8 @@ class Server:
         self.password = secrets.token_hex(24)
         self.label = ("--label", f"{LABEL}={run}", "--label", f"{LABEL}.worktree={worktree}")
         self.count, self.counting = 0, threading.Lock()
-        self.cleaner = ThreadPoolExecutor(1)
+        self.wanted, self.spares, self.used = 0, deque(), deque()
+        self.maker, self.cleaner = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
 
     def fetch(self):
         self.ids = []
@@ -266,18 +274,51 @@ class Server:
             subnets = available_subnets()
             if not any(quiet(network, "--subnet", next(subnets, "")) for _ in range(5)):
                 raise Problem("Docker couldn't create a network for the tests.")
-        docker("run", "-d", "--pull=never", "--name", self.run + "-db", "--network", self.run, *label,
-               "--tmpfs", "/var/lib/postgresql:rw", "--shm-size", "256m", "-v", f"{CACHE}:/saved:ro",
-               "--env-file", "/dev/stdin", self.database_image, "postgres", "-c", "max_connections=500",
-               "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off", "-c", "jit=off",
-               "-c", "autovacuum=off", "-c", "moopa.disposable=on",
+        with ThreadPoolExecutor(2) as pool:
+            for step in [pool.submit(self.start_engines), pool.submit(self.start_database)]:
+                step.result()
+
+    def start_engines(self):
+        # The engines run in here, one process for each file.
+        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if sys.platform == "linux" else []
+        docker("run", "-d", "--init", "--pull=never", "--name", self.run + "-engine", "--network", self.run, *self.label, *user,
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+               "-v", f"{self.worktree / 'code'}:/var/www/code:ro", "-v", f"{self.worktree / 'tests'}:/var/www/tests:ro",
+               "-w", "/var/www/code/moopa/scripts/server_tests", "--entrypoint", "sleep", self.image, "infinity")
+
+    def start_database(self, fresh=False):
+        """A server with the schema in template_schema, from the copy saved by an earlier run when there is one."""
+        copy = SAVED / (self.schema_key() + ".tar")
+        self.saved = not fresh and copy.exists()
+        settings = ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "full_page_writes=off",
+                    "-c", "synchronous_commit=off", "-c", "jit=off", "-c", "autovacuum=off", "-c", "moopa.disposable=on"]
+        # A saved server is unpacked where the image would make a new one, and its start is then the ordinary one.
+        unpack = ('set -e; mkdir -p "$PGDATA"; chmod 700 "$PGDATA"; tar -xf "$0" -C "$PGDATA"; '
+                  'chown -R postgres:postgres "$PGDATA"; exec docker-entrypoint.sh "$@"')
+        start = (["--entrypoint", "sh", self.database_image, "-c", unpack, "/saved/" + copy.name] if self.saved
+                 else [self.database_image])
+        docker("run", "-d", "--pull=never", "--name", self.run + "-db", "--network", self.run, *self.label,
+               "--tmpfs", "/var/lib/postgresql:rw", "--shm-size", "256m", "-v", f"{SAVED}:/saved:ro",
+               "--env-file", "/dev/stdin", *start, *settings,
                data=f"POSTGRES_PASSWORD={self.password}\nPOSTGRES_INITDB_ARGS=-c fsync=off\n")
         # The image starts a temporary server first, which doesn't listen on an address.
-        until = time.monotonic() + 60
+        until = time.monotonic() + (15 if self.saved else 60)
         while quiet(docker, "exec", self.run + "-db", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres") is None:
-            if time.monotonic() > until:
-                raise Problem("The test database didn't start.")
-            time.sleep(.05)
+            running = quiet(docker, "inspect", "-f", "{{.State.Running}}", self.run + "-db") == "true"
+            if time.monotonic() > until or not running:
+                if not self.saved:
+                    raise Problem("The test database didn't start.")
+                return self.start_again()  # The saved copy is damaged.
+            time.sleep(.02)
+        if self.saved:
+            copy.touch()
+            self.psql(f"ALTER ROLE postgres PASSWORD '{self.password}';")
+
+    def start_again(self):
+        """A new server with a schema of its own, in place of the saved one."""
+        (SAVED / (self.schema_key() + ".tar")).unlink(missing_ok=True)
+        docker("rm", "-f", self.run + "-db")
+        self.start_database(fresh=True)
 
     def psql(self, statements, database="postgres"):
         result = subprocess.run(["docker", "exec", "-i", self.run + "-db", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
@@ -303,37 +344,26 @@ class Server:
         return [path for name in ("config/sql/moopa_init.sql", "code/moopa/config/init/cloudflare.sql")
                 if (path := self.worktree / name).is_file()]
 
-    def make_schema(self, fresh=False):
-        """The database every test starts from, from the copy saved by an earlier run when there is one."""
-        saved = CACHE / (self.schema_key() + ".dump")
-        self.psql("DROP DATABASE IF EXISTS template_schema WITH (FORCE);")
+    def make_schema(self):
+        """The database every test starts from. The whole server is saved with it, for the next run."""
         self.psql("CREATE DATABASE template_schema TEMPLATE template0;")
-        if not fresh and saved.exists():
-            if quiet(docker, "exec", self.run + "-db", "pg_restore", "-U", "postgres", "-j", "4", "--exit-on-error",
-                     "-d", "template_schema", "/saved/" + saved.name) is not None:
-                saved.touch()
-                self.close_template()
-                return True
-            saved.unlink(missing_ok=True)
-            return self.make_schema(fresh=True)
         for path in self.setup_sql():
             self.psql(path.read_text(), "template_schema")
         result = self.engine("template_schema", {"MOOPA_TEST_SCHEMA": "apply"}, 120)
         if "done" not in result:
             raise Problem("The schema couldn't be made from the table definitions.\n" + result["crash"])
-        draft = saved.with_name(f"{self.run}.new")
+        self.close_template()
+        draft = SAVED / f"{self.run}.new"
         try:
             with open(draft, "wb") as file:
-                subprocess.run(["docker", "exec", self.run + "-db", "pg_dump", "-U", "postgres", "-Fc",
-                                "template_schema"], stdout=file, check=True)
+                subprocess.run(["docker", "exec", self.run + "-db", "pg_basebackup", "-U", "postgres", "-D", "-", "-Ft",
+                                "-X", "fetch", "-c", "fast"], stdout=file, stderr=subprocess.DEVNULL, check=True)
             draft.chmod(0o644)
-            draft.replace(saved)
+            draft.replace(SAVED / (self.schema_key() + ".tar"))
         finally:
             draft.unlink(missing_ok=True)
-        for old in sorted(CACHE.glob("*.dump"), key=lambda path: path.stat().st_mtime)[:-SAVED_SCHEMAS]:
+        for old in sorted(SAVED.glob("*.tar"), key=lambda path: path.stat().st_mtime)[:-SAVED_SCHEMAS]:
             old.unlink(missing_ok=True)
-        self.close_template()
-        return False
 
     def close_template(self):
         """A database can be copied only while nothing is connected to it."""
@@ -348,38 +378,68 @@ class Server:
         return result["done"]["changes"] == 0
 
     def stop_cleaning(self):
-        self.cleaner.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.maker, self.cleaner):
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def expect(self, wanted):
+        """Makes the next copies while files run, so a file seldom waits for its own. PostgreSQL makes one at a time."""
+        with self.counting:
+            self.wanted = wanted
+            spares, self.spares = self.spares, deque()
+        for spare in spares:
+            spare.exception()  # The template can't change while it is being copied.
+        with self.counting:
+            self.make_spares()
+
+    def make_spares(self):
+        while self.wanted and len(self.spares) < SPARE_COPIES:
+            self.wanted -= 1
+            self.spares.append(self.make_copy())
+
+    def make_copy(self):
+        self.count += 1
+        database = f"test_{self.count}"
+
+        def make():
+            self.psql(f"CREATE DATABASE {database} TEMPLATE template_schema STRATEGY FILE_COPY;")
+            return database
+
+        return self.maker.submit(make)
 
     @contextmanager
     def copy(self):
         with self.counting:
-            self.count += 1
-            database = f"test_{self.count}"
-        self.psql(f"CREATE DATABASE {database} TEMPLATE template_schema;")
+            made = self.spares.popleft() if self.spares else self.make_copy()
+            self.make_spares()
+        database = made.result()
         try:
             yield database
         finally:
             # Only to give the memory back during a long run. The whole server goes at the end.
-            self.cleaner.submit(self.psql, f"DROP DATABASE IF EXISTS {database} WITH (FORCE);")
+            self.used.append(database)
+            if len(self.used) > KEPT_COPIES:
+                self.cleaner.submit(self.psql, f"DROP DATABASE IF EXISTS {self.used.popleft()} WITH (FORCE);")
 
     def engine(self, database, extra, timeout):
         """Runs one engine process to its last word: { done } or { crash }, with every failure on the way."""
-        name = f"{self.run}-{database}"
         env = hub_env(self.run + "-db", self.password, secrets.token_hex(16), "https://hub.example.com",
                       PROJECT_DSN_DATABASE=database, **extra)
-        user = ["--user", f"{os.getuid()}:{os.getgid()}"] if sys.platform == "linux" else []
         process = subprocess.Popen(
-            ["docker", "run", "--rm", "--pull=never", "--name", name, "--network", self.run, *self.label, *user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-             "-v", f"{self.worktree / 'code'}:/var/www/code:ro", "-v", f"{self.worktree / 'tests'}:/var/www/tests:ro",
-             "-w", "/var/www/code/moopa/scripts/server_tests", "--env-file", "/dev/stdin",
-             "--entrypoint", "rustcfml", self.image, "run.cfm"],
+            ["docker", "exec", "--env-file", "/dev/stdin", self.run + "-engine",
+             "sh", "-c", f'echo "{PROCESS}$$"; exec rustcfml run.cfm'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        inside = []  # The engine's process number in the container.
         late = threading.Event()
+
+        def end():
+            # Ending docker exec leaves what it started running, so that is ended first.
+            for number in inside:
+                subprocess.run(["docker", "exec", self.run + "-engine", "sh", "-c", f"kill -9 {number}"], capture_output=True)
+            process.kill()
 
         def stop():
             late.set()
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-            process.kill()
+            end()
 
         timer = threading.Timer(timeout, stop)
         timer.start()
@@ -388,6 +448,9 @@ class Server:
             process.stdin.write("".join(f"{key}={value}\n" for key, value in env.items()))
             process.stdin.close()
             for line in process.stdout:
+                if not inside and line.startswith(PROCESS):
+                    inside.append(int(line.removeprefix(PROCESS)))
+                    continue
                 before, marked, event = line.strip().partition(MARK)
                 if not marked:
                     if before:
@@ -404,7 +467,7 @@ class Server:
                     break
         finally:
             timer.cancel()
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            end()
             process.stdout.close()
             process.wait()
         result["said"] = said
@@ -557,8 +620,11 @@ def run_all(worktree, tests, args):
         with new_run() as name:
             server = Server(name, worktree, settings)
             server.start()
-            saved = server.make_schema()
+            saved = server.saved
+            if not saved:
+                server.make_schema()
             ready = time.monotonic() - began
+            server.expect(len(servers) + saved)
             try:
                 with ThreadPoolExecutor(args.jobs) as pool:
                     current = pool.submit(server.schema_is_current) if saved else None
@@ -567,7 +633,10 @@ def run_all(worktree, tests, args):
                         # A table definition took something from a file the key doesn't cover. Nothing just run counts.
                         print("The saved schema is out of date. Making it again and starting over.", flush=True)
                         results.clear()
-                        server.make_schema(fresh=True)
+                        server.expect(0)
+                        server.start_again()
+                        server.make_schema()
+                        server.expect(len(servers))
                         everything(pool, tests)
             finally:
                 server.stop_cleaning()
