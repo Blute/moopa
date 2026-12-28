@@ -115,6 +115,7 @@ class Runs(unittest.TestCase):
         person = ("person = one(\"INSERT INTO moo_profile (full_name, email, app_name, can_login) VALUES ('Test', 'a@example.com', 'hub', true) RETURNING id::text AS id\").id;\n")
         self.put("notes/a.server.cfm", script(person + """
             request.mark = "mine"; url.mark = "mine"; session.auth = { "mark": "mine" };
+            queryExecute("INSERT INTO moo_login_log (status) VALUES ('Login')");
             id = callEndpoint("/notes/", "save", person, { "title": "One" }).id;
             expectEqual("a list is what the page reads", callEndpoint("/notes/", "load", person).records.map(function(r) { return r.title; }), ["One"]);
             expectRefusal("a refusal has its message", "Enter a title", function() { callEndpoint("/notes/", "save", person); });
@@ -123,9 +124,10 @@ class Runs(unittest.TestCase):
             expectEqual("nobody is signed in", callEndpoint("/notes/", "echo", "", { "a": 1 }).email, "nobody");
             expectEqual("the file's own scopes are back", [request, url, session.auth], [{ "mark": "mine" }, { "mark": "mine" }, { "mark": "mine" }]);
             expectEqual("who may use it", [mayUse("/notes/", "load", person), mayUse("/notes/", "load", ""), mayUse("/notes/", "load", person, true), mayUse("/plain/", "get", person)], [false, false, true, true]);
+            expectEqual("no call is a sign-in", count("SELECT count(*) FROM moo_login_log"), 1);
             both = together(2, function(n) { return callEndpoint("/notes/", "slow", person); });
             expectEqual("two at once would share a request", both.filter(function(r) { return findNoCase("One endpoint at a time", r.error ?: ""); }).len(), 1);"""))
-        self.assertRegex(self.run_tests("notes"), "PASSED: 1 file, 7 checks")
+        self.assertRegex(self.run_tests("notes"), "PASSED: 1 file, 8 checks")
         # An error isn't a refusal, whatever its words.
         self.put("notes/a.server.cfm", script(person + 'expectRefusal("refused", "sample failure", function() { callEndpoint("/notes/", "fail", person); });'))
         self.put("notes/b.server.cfm", script(person + 'refusal(function() { callEndpoint("/notes/", "nope", person); });'))

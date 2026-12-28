@@ -86,7 +86,12 @@
             structClear(request);
             structClear(url);
             structDelete(session, "auth");
-            if (len(arguments.as)) application.service.moo_profile.login(profile_id = arguments.as, auto_login = true, is_sysadmin = arguments.sysadmin);
+            if (len(arguments.as)) {
+                // The person was signed in already, as far as the page knows, so the sign-in history doesn't gain a row.
+                var signins = one("SELECT COALESCE(string_agg(id::text, ','), '') AS ids FROM moo_login_log").ids;
+                application.service.moo_profile.login(profile_id = arguments.as, auto_login = true, is_sysadmin = arguments.sysadmin);
+                queryExecute("DELETE FROM moo_login_log WHERE NOT (id::text = ANY (string_to_array(?, ',')))", [{ "value": signins, "cfsqltype": "varchar" }]);
+            }
             url.route = route;
             for (var pair in listToArray(listRest(arguments.address, "?"), "&")) url[urlDecode(listFirst(pair, "="))] = urlDecode(listRest(pair, "="));
             request["data"] = duplicate(arguments.data);
