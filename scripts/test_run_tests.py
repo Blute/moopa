@@ -160,9 +160,19 @@ class Runs(unittest.TestCase):
         table = self.project / "code/shared/tables/note.cfc"
         text = table.read_text()
         self.addCleanup(table.write_text, text)
-        table.write_text(text.replace('"body": {', '"colour": { "type": "text" }, "body": {'))
+        # The comment makes it a schema no earlier run has saved.
+        table.write_text(text.replace('"body": {', '"colour": { "type": "text" }, "body": {') + f"<!--- {os.urandom(8).hex()} --->")
+        folder = Path.home() / ".cache/moopa-tests/schemas"  # Every project's.
+        others = set(folder.glob("*.tar"))
         self.assertIn("new schema", self.run_tests("notes"))
+        saved = set(folder.glob("*.tar")) - others
         self.assertIn("saved schema", self.run_tests("notes"))
+        # A saved server that no longer starts is made again.
+        self.assertEqual(len(saved), 1, "Another project saved its schema at the same moment. Run this again.")
+        saved = saved.pop()
+        self.addCleanup(saved.unlink, missing_ok=True)
+        os.truncate(saved, 100_000)
+        self.assertIn("new schema", self.run_tests("notes"))
         # What a definition calls isn't in the key, so the saved schema is compared with the definitions as well.
         Path(self.project / "code/shared/lib/words.cfc").write_text('<cfcomponent><cffunction name="init"><cfreturn this /></cffunction></cfcomponent>')
         self.addCleanup((self.project / "code/shared/lib/words.cfc").unlink)

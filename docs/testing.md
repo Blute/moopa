@@ -103,7 +103,7 @@ finds that nothing is affected. A code file in a feature's folder that isn't nam
 command, as it would never have run. Name a folder that holds something else under `other_folders` in `tests/features.json`:
 `"other_folders": ["load-tools"]`. A file and line in a crash come from the engine, which can name the last function called instead.
 
-`--jobs` sets how many files run at once. The default is half the processors, or fewer when memory is short.
+`--jobs` sets how many files run at once. The default is three quarters of the processors, or fewer when memory is short.
 `--random [seed]` shuffles them. Otherwise the slowest go first.
 
 ## What it runs, and its limits
@@ -114,8 +114,10 @@ command, as it would never have run. Name a folder that holds something else und
 - `database_image` comes from [`config/verification.json`](verification-cli.md#the-projects-settings). The engine is the image
   the project's `Dockerfile` builds on, so tools that the Dockerfile adds aren't there.
 - The project's `Application.cfc` doesn't run, so its settings and `app_hooks` aren't there either.
-- The schema is made from the table definitions, then saved in `~/.cache/moopa-tests` for the next run. Every run also
-  compares the saved schema with the definitions, and starts over when they differ.
+- The schema is made from the table definitions. The database server is then saved with it in `~/.cache/moopa-tests` for the
+  next run: about 70 MB each, and the last five are kept. Every run also compares the saved schema with the definitions, and
+  starts over when they differ.
+- The engine processes of a run share one container, and so its `/tmp`. Give a file you write there a name of its own.
 - Runs don't wait for each other or for `verify`. Each removes what it made. After a crash the next run does, by a lock the
   dead run no longer holds.
 - Script tests are given `PATH`, `HOME`, `LANG` and `TMPDIR` and no other variables.
