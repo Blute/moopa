@@ -314,8 +314,11 @@ reading or an unusually tall image when they can serve several checks. Discard o
 refactor breaks a test, check the rule before changing the assertion. Consolidate duplicates while preserving
 distinct risks. A test that rarely fails can still protect an important boundary.
 
-Report what you checked, any failures and what remains unverified. For each new permanent test, give one
-sentence naming the rule and how you demonstrated the failure.
+Report what you checked, any failures and what remains unverified.
+
+**Justify each new permanent test in the pull request**, under the heading **New permanent tests**. Give each new
+check one line: the mistake it guards against, and how it was shown to fail when the rule was broken. Write "None"
+when there are none. A check without that line comes out. Checks that only moved don't need one.
 
 Apply the following checks as appropriate.
 
