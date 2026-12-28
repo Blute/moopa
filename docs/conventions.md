@@ -305,6 +305,8 @@ several layers. Investigate unexpected results and report any blocked checks. A 
 could plausibly reintroduce it, and the test can express the lasting rule through observable behaviour. Prefer
 extending an existing case. Check a framework guarantee once in Moopa and keep project-specific rules in the
 project. Avoid assertions about source text, private calls or behaviour already guaranteed by another check.
+Add one as a single file for [`code/moopa/scripts/test`](testing.md), which supplies the runner, database and helpers.
+Never write a runner in a project.
 
 Prove a kept test can fail for the intended reason, using the original bug or a temporary local change that
 breaks the rule. Restore the working version and rerun it. Keep useful synthetic examples such as a corrected
