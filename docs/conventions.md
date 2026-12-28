@@ -159,11 +159,30 @@ Skill name resolution:
 
 ---
 
+## Where logic goes
+
+Ask what needs the code. [Why logic stays in the endpoint](decisions/logic-stays-in-the-endpoint.md) gives the reasons.
+
+| Needed by | Goes in |
+|---|---|
+| One endpoint | That endpoint |
+| Several endpoints of one route | A private function in the route's file |
+| Another route, another app or a job | A project library: `code/shared/lib`, or the app's own `lib` when only that app needs it |
+| Every project | Moopa |
+| Only a test | The test |
+
+- An endpoint checks what was sent, applies the rules, saves with `application.lib.db`, and answers. It turns
+  a request down with `application.lib.core.refuse()`.
+- Move code to a library when something outside the route needs it, and not before in case something might.
+- Leave existing code in its library when moving it would mean copying real logic, or making the library's private
+  functions public. Say so in the route's `hint`, naming the library.
+- Never make a library function, or make a private one public, only so that a test can call it.
+
 ## Shared validation
 
-- Put a business rule in the project library that owns the concept. Before writing a new check, look for
-  an existing function there. Use the same normalisation for lookups and writes, including imports and
-  direct SQL callers. Keep routes focused on the request and response.
+- Before writing a check, look for one in the project's libraries. Once more than one route, app or job applies a rule, it lives in
+  the library that owns the concept. Use the same normalisation for lookups and writes, including imports and
+  direct SQL callers.
 - When several workflows accept the same value, share a small CFML function that parses it without
   writing, querying or reading session state. Return the cleaned value or a validation problem. A form
   can refuse the first problem in its usual way, while an import can collect problems with row numbers.
@@ -210,6 +229,7 @@ Core composition rule: never put cards inside cards unless genuinely unavoidable
 - Route CFC file path determines the URL within its package mount.
 - Every route CFC needs a unique `key` UUID.
 - Generate UUIDs with `uuidgen`.
+- Logic lives in the endpoint: see [where logic goes](#where-logic-goes).
 - Page endpoints (`get`) output HTML.
 - Data endpoints (`load`, `save`, `search`, `delete`, etc.) return JSON-compatible data.
 - After adding/renaming route functions, re-init the app.
@@ -301,9 +321,18 @@ Write a script only where it helps, for example to coordinate a race or repeat a
 Stop when the normal path and identified risks have credible evidence. Avoid repeating the same proof at
 several layers. Investigate unexpected results and report any blocked checks. A blocked check cannot pass.
 
-**Default to no new permanent test.** Keep one when a consequential mistake is easy to miss, a later change
-could plausibly reintroduce it, and the test can express the lasting rule through observable behaviour. Prefer
-extending an existing case. Check a framework guarantee once in Moopa and keep project-specific rules in the
+**Default to no new permanent test.** Being an endpoint isn't a reason for one, and neither is having been moved. Decide in this order:
+
+1. If the database can stop the mistake, with a foreign key or a unique index, let it. That needs no permanent test. Before
+   adding one to a live project, check that its data doesn't already break the rule.
+2. Otherwise keep a test when a mistake would do real harm and nobody would notice quickly: data is lost, someone sees
+   what they shouldn't, or a number people rely on is wrong.
+3. Also keep one for something that has broken before, or logic that is easy to get wrong: limits, dates, money, or two
+   people acting at once.
+4. Check everything else while building, and don't keep the check.
+
+A test calls the endpoint, as the page does. Who may use the endpoint is a separate test, kept only where a mistake would
+matter. Each must express the lasting rule through observable behaviour. Prefer extending an existing case. Check a framework guarantee once in Moopa and keep project-specific rules in the
 project. Avoid assertions about source text, private calls or behaviour already guaranteed by another check.
 Add one as a single file for [`code/moopa/scripts/test`](testing.md), which supplies the runner, database and helpers.
 Never write a runner in a project.

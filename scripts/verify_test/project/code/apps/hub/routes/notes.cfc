@@ -17,6 +17,12 @@
         <cfreturn { "removed": true } />
     </cffunction>
 
+    <cffunction name="echo">
+        <cfreturn { "url": url, "data": request.data, "mark": request.mark ?: "none", "email": session.auth.profile.email ?: "nobody" } />
+    </cffunction>
+
+    <cffunction name="slow"><cfset sleep(500) /><cfreturn { "ok": true } /></cffunction>
+
     <cffunction name="fail">
         <cfthrow message="The sample failure" />
     </cffunction>

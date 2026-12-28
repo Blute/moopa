@@ -32,24 +32,30 @@ tests/features.json                which code affects which feature
 
 | Kind | For | Runs |
 | --- | --- | --- |
-| Server | A rule, a query, who may do what, two people at once. Most lasting rules belong here | On the engine with Hub's libs, controls and table services, and PostgreSQL |
+| Server | What an endpoint does, who may use it, a library's rule, two people at once. Most lasting rules belong here | On the engine with Hub's libs, controls, table services and routes, and PostgreSQL |
 | Script | JavaScript that works without a page, or a build tool | With Node's own test runner |
 
 A page check is temporary: make it with `verify` while building, and keep the rule behind it as a server test.
 
-```cfml
-<!--- What an order's total counts. --->
-<cfscript>
-    order = lib.orders.store({ "reference": "A-1" }).id;
-    lib.orders.addLine(order, { "quantity": 2, "price": 5 });
+A test calls the endpoint, as the page does:
 
-    expectEqual("the total counts each line", lib.orders.read(order).total, 10);
-    expectRefusal("a sent order can't change", "already been sent", function() {
-        lib.orders.send(order);
-        lib.orders.addLine(order, { "quantity": 1, "price": 1 });
+```cfml
+<!--- An order that was once sent can't be deleted. --->
+<cfscript>
+    buyer = one("INSERT INTO moo_profile (full_name, email, app_name, can_login) VALUES ('Test Buyer', 'buyer@example.com', 'hub', true) RETURNING id::text AS id").id;
+    order = callEndpoint("/orders/", "save", buyer, { "reference": "A-1" }).id;
+    callEndpoint("/orders/?id=#order#", "send", buyer);
+    callEndpoint("/orders/?id=#order#", "recall", buyer);
+
+    expectRefusal("it isn't deleted", "was sent before", function() {
+        callEndpoint("/orders/?id=#order#", "delete", buyer);
     });
+    expectEqual("and is still there", count("SELECT count(*) FROM orders"), 1);
 </cfscript>
 ```
+
+Test a library function directly when several routes, an app or a job share its rule. Never make one, or make a private one public,
+for a test: [where logic goes](conventions.md#where-logic-goes).
 
 Each file starts on an empty copy of the project's schema, with an engine process, variables and helpers of its own.
 Nothing passes from one file to another, so the order never matters. Make all the data a file needs in the file, and
@@ -65,15 +71,34 @@ Prove a new test can fail for the right reason before keeping it.
 | --- | --- |
 | `expectEqual(label, found, expected)` | Compares numbers by value, and text, arrays and structs exactly, letter case included. Text such as `0012` is a code, not a number |
 | `expectRefusal(label, words, call)` | The call must fail with a message that has these words. The words are required, so an unrelated error doesn't pass |
+| `callEndpoint(address, endpoint, as, data)` | Calls a Hub endpoint and answers what the page would get. [More below](#calling-an-endpoint) |
+| `mayUse(address, endpoint, as)` | Whether Moopa's access check lets this person use the endpoint. It doesn't run it |
 | `check(label, ok, found)` | For anything else. `found` is printed when `ok` is false |
 | `refusal(call)` | Why a call was refused, or an empty string |
 | `one(sql, values)` | The first row. Each `?` takes the next value, as text |
 | `count(sql, values)` | A number: `count("SELECT count(*) FROM orders")` |
 | `together(n, work)` | Runs `work(n)` in that many threads that start at the same moment, and answers what each returned, or `{ error }` |
 
-Hub's routes and menus aren't loaded and nobody is signed in. Test the lib a route calls. `application.system_routes`
-is on, so a file that needs Hub's routes can load them:
-`application.service.moo_route.initializeRoutesIntoApplicationScope()`.
+### Calling an endpoint
+
+```cfml
+line = callEndpoint("/orders/#order#/lines/?id=#line#", "save", buyer, { "quantity": 2 });
+check("an outsider can't", !mayUse("/orders/", "delete", outsider));
+```
+
+- `address` is the page's own, with the ids in its path and any `?id=`. `data` is what the page sends as `body`.
+- `as` is the profile id of who is signed in, or `""` for nobody. Add `sysadmin = true` for a sysadmin.
+- The answer is what `req()` gives the page: JSON is already read, so a date is text.
+- An endpoint that refuses, with `core.refuse()` or any status from 400, throws its message. Use `expectRefusal`, or `refusal` for
+  the message. An endpoint that fails with an error is never a refusal: it ends the file and says where.
+- `callEndpoint` doesn't check access, so a test of what an endpoint does needs no roles. Test access on its own with `mayUse`, and only
+  where a mistake would matter. An endpoint that answers different people differently is tested by calling it as each of them.
+- Each call has a `request` and `url` of its own, as a new request does. Afterwards the file's own are back.
+- One call at a time, so not inside `together`. For a race, let the test's SQL be the other side.
+- It is for endpoints that return data. An endpoint that redirects, sends a file or aborts ends the test, and menus aren't loaded, so
+  look at a page with [`verify`](verification-cli.md).
+
+The first call in a file loads Hub's routes, which takes about a third of a second. Other apps' routes aren't there.
 
 For a race, make each side wait for what it depends on, such as a lock, and avoid fixed pauses. A run can't finish before
 its slowest file, and the runner names any that takes over 6 seconds.
