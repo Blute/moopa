@@ -12,6 +12,7 @@ Agents: read [AGENTS.md](AGENTS.md) first.
 - [Re-initialising](docs/reinitialising.md): `?init`, who may restart an app (development, a sysadmin through `req()`, or an operator with `PROJECT_INIT_KEY`), and how.
 - [Checking changes](docs/verification-cli.md) with `scripts/verify`: the working tree on a disposable stack of its own, requests as named people, and the rows each one changed.
 - [Permanent tests](docs/testing.md) with `scripts/test`: one feature, what a branch affects, or everything, with a new database for each file.
+- [End to end tests](docs/end-to-end-tests.md): plain steps a fresh agent follows in a real browser, when the user agrees.
 - [Disposable Hub verification](docs/disposable.md) runs synthetic scenarios in an isolated local database.
 - [Conventions](docs/conventions.md): how a Moopa project is built (routes, forms, tables, queries, design, the skills to use, running it locally), part of Moopa's layer of a project's rules. A project's `AGENTS.md` loads them and holds only its own rules and overrides.
 - [Project rules](docs/project-rules.md): how every Moopa project is worked on: the three layers of rules (Moopa's, the operator's, the project's), overrides, the floor rules no layer may override, and the rules for production, the database, secrets and git.
