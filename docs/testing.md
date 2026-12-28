@@ -5,6 +5,7 @@ the report, so a new test is one file with its starting data and its checks. A p
 
 Most work needs no permanent test. Decide with [what to verify and what to keep](conventions.md#what-to-verify-and-what-to-keep),
 and use [`verify`](verification-cli.md) for one-off checks, pages included.
+A whole journey in a browser is an [end to end test](end-to-end-tests.md), which only runs when the user agrees.
 
 Run it from the project root. It needs Python 3.12 or later and Git, a local Docker engine for server tests and Node 24 for script tests.
 
