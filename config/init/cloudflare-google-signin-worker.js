@@ -12,6 +12,8 @@
 //   GOOGLE_CLIENT_ID      (Var)     the Google OAuth "Web application" client
 //   GOOGLE_CLIENT_SECRET  (Secret)  its secret
 //   MOOPA_AUTH_KEY        (Secret)  shared with the apps as MOOPA_AUTH_KEY; signs assertions and this Worker's cookie
+//   LOCALHOST_ASSERTION_KEY (optional) separate key for assertions returned to loopback apps only.
+//                                   Cookies always use the private MOOPA_AUTH_KEY when this is set.
 //   ALLOWED_RETURN_HOSTS  (Var)     comma-separated hosts an app may be on: "example.com" exactly, ".example.com" any
 //                                   subdomain. localhost and *.localhost are always allowed, for development.
 //
@@ -107,7 +109,8 @@ async function callback(request, url, env) {
   }
 
   const issued = now();
-  const assertion = await seal(env.MOOPA_AUTH_KEY, "assertion", {
+  const key = isLocal(back.hostname) ? env.LOCALHOST_ASSERTION_KEY ?? env.MOOPA_AUTH_KEY : env.MOOPA_AUTH_KEY;
+  const assertion = await seal(key, "assertion", {
     v: 1,
     email: String(claims.email).toLowerCase(),
     name: claims.name || "",
@@ -146,6 +149,10 @@ async function exchange(code, verifier, redirectUri, env) {
 // Where an app may be sent back to
 // ---------------------------------------------------------------------------------------------
 
+function isLocal(host) {
+  return host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost");
+}
+
 export function allowedReturn(value, allowedHosts) {
   let target;
   try {
@@ -156,7 +163,7 @@ export function allowedReturn(value, allowedHosts) {
   if (target.username || target.password || target.hash) return "";
 
   const host = target.hostname.toLowerCase();
-  const local = host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost");
+  const local = isLocal(host);
   if (target.protocol !== "https:" && !(local && target.protocol === "http:")) return "";
   if (local) return target.toString();
 

@@ -26,7 +26,7 @@ The Worker's settings are at the top of its file. The Google client's authorised
 
 ### Continue with Google locally
 
-A local run uses a development copy of the Worker, `https://auth-dev.moopa.app`. It only sends people back to `localhost` and `*.localhost`, and it signs with a published key, so a local run needs no setup and no secret:
+A local run uses a development copy of the Worker, `https://auth-dev.moopa.app`. It signs localhost assertions with a published key, so a local run needs no setup and no secret:
 
 ```bash
 MOOPA_AUTH_URL=https://auth-dev.moopa.app
@@ -34,6 +34,18 @@ MOOPA_AUTH_KEY=moopa-local-development-only
 ```
 
 Anyone can sign with that key, so an app that trusted it could be signed in to as anyone. Only `APP_ENVIRONMENT=development` trusts it: anywhere else the app turns Continue with Google off and logs why. A hosted app gets its own key from its operator's infrastructure.
+
+### Shared development sign-in
+
+A development Worker can also serve private HTTPS apps. Set `ALLOWED_RETURN_HOSTS` to the trusted
+development suffix (for example `.dev.example.com`), give the Worker and those apps a dedicated private
+`MOOPA_AUTH_KEY`, and set the Worker's `LOCALHOST_ASSERTION_KEY` to the published development key.
+Only assertions returned to `localhost`, `*.localhost` and `127.0.0.1` use the latter. The Worker signs
+its cookie and every other assertion with the private key. Every app with that key must be trusted.
+
+**Upgrading** is optional. Deploy the updated Worker before enabling this binding. Without it, all
+assertions still use `MOOPA_AUTH_KEY`. Existing localhost apps need no changes. A key rotation invalidates
+in-progress sign-ins, so start those again.
 
 ## A project's routes
 
