@@ -99,8 +99,9 @@ Leave out code that much of the project uses. A change inside `tests/<feature>` 
 
 Each failure gives the check, what was expected and what was found. The exit code is 1 when a check fails, a file crashes,
 hangs (`--timeout`, 60 seconds), stops early, has no checks or skips one, or when no test is found. It is 0 when `--changed`
-finds that nothing is affected. A file in a feature's folder that looks like code but isn't named as a test stops the run,
-as it would never have run. A file and line in a crash come from the engine, which can name the last function called instead.
+finds that nothing is affected. A code file in a feature's folder that isn't named as a test stops the
+command, as it would never have run. Name a folder that holds something else under `other_folders` in `tests/features.json`:
+`"other_folders": ["load-tools"]`. A file and line in a crash come from the engine, which can name the last function called instead.
 
 `--jobs` sets how many files run at once. The default is half the processors, or fewer when memory is short.
 `--random [seed]` shuffles them. Otherwise the slowest go first.

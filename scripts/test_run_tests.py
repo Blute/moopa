@@ -117,6 +117,23 @@ class Runs(unittest.TestCase):
         self.put("notes/a.script.mjs", "")
         self.put("notes/b.cfm", "")
         self.assertIn("tests/notes/b.cfm would never run", self.run_tests("notes", code=1))
+        (self.project / "tests/notes/a.script.mjs").unlink()
+        self.assertIn("tests/notes/b.cfm would never run", self.run_tests("--all", code=1))
+        self.put("orders/a.script.mjs", "import test from 'node:test';\ntest('a', () => {});\n")
+        self.put("features.json", json.dumps({"other_folders": ["notes"]}))
+        self.assertIn("Not run by this command: tests/notes", self.run_tests("--all"))
+        self.assertIn("Random order 0", self.run_tests("orders", "--random", "0"))
+        self.put("lost.server.cfm", "")
+        self.assertIn("tests/lost.server.cfm would never run", self.run_tests("orders", code=1))
+
+    def test_what_a_script_starts_ends_with_it(self):
+        self.put("slow/a.script.mjs", "import { spawn } from 'node:child_process';\nimport { writeFileSync } from 'node:fs';\n"
+                 "const child = spawn('sleep', ['300'], { stdio: 'inherit' });\nwriteFileSync('tests/slow/pid', String(child.pid));\n")
+        began = time.monotonic()
+        self.assertIn("Still running after 2 seconds", self.run_tests("slow", "--timeout", "2", code=1))
+        self.assertLess(time.monotonic() - began, 10)
+        time.sleep(.3)
+        self.assertFalse(Path("/proc", (self.project / "tests/slow/pid").read_text()).exists())
 
     def test_changed_runs_what_the_branch_affects(self):
         passing = "import test from 'node:test';\ntest('a', () => {});\n"
@@ -172,8 +189,9 @@ class Runs(unittest.TestCase):
             process.send_signal(stop)
             process.wait(20)
             self.assertEqual(leftovers(self.project) != [[], []], left, stop)
-        self.put("notes/a.server.cfm", script("check(\"a\", true);"))
-        self.run_tests("notes")
+        # Any later run clears it, even one that needs no database.
+        self.put("words/a.script.mjs", "import test from 'node:test';\ntest('a', () => {});\n")
+        self.run_tests("words")
         self.assertEqual(leftovers(self.project), [[], []])
 
 

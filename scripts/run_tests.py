@@ -4,7 +4,7 @@ Each run has its own PostgreSQL in memory, on a Docker network with no way out. 
 server test file gets a copy of that database and an engine process of its own."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -13,7 +13,6 @@ from pathlib import Path
 import random
 import re
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
@@ -34,29 +33,32 @@ MARK = "MOOPA_TEST "
 SAVED_SCHEMAS = 10
 MEMORY_EACH = 400 * 1024 ** 2  # An engine, its connections and its copy of the database, with room to spare.
 SLOW = 6
+NEW_SEED = -1
 
 
 # ---------------------------------------------------------------------------- which tests
 
 
-def find_tests(worktree):
-    """Every test as {feature: [path from tests/]}, and the folders that hold code but no test."""
-    root, features, untested = worktree / "tests", {}, []
+def find_tests(worktree, other_folders=()):
+    """Every test as {feature: [path from tests/]}. Refuses one that would never run because of its name or place."""
+    root, features = worktree / "tests", {}
     if not root.is_dir():
-        return features, untested
-    for folder in sorted(path for path in root.iterdir() if path.is_dir() and path.name != "shared"):
+        return features
+    for path in [*root.iterdir(), *(root / "shared").rglob("*")]:
+        if path.is_file() and path.name.endswith(tuple(KINDS)):
+            raise Problem(f"{path.relative_to(worktree)} would never run. Put it in its feature's folder: tests/<feature>.")
+    for folder in sorted(path for path in root.iterdir() if path.is_dir() and path.name not in ("shared", *other_folders)):
         files = sorted(path for path in folder.rglob("*") if path.is_file()
                        and "node_modules" not in path.relative_to(folder).parts)
         tests = [path for path in files if path.name.endswith(tuple(KINDS))]
         strays = [path for path in files if path.suffix in CODE and path not in tests]
-        if tests and strays:
+        if strays:
             raise Problem(f"{strays[0].relative_to(worktree)} would never run. End a test's name in "
-                          f"{' or '.join(KINDS)}, and keep shared code in tests/shared.")
+                          f"{' or '.join(KINDS)}, and keep shared code in tests/shared. A folder that "
+                          "isn't for this command is named under other_folders in tests/features.json.")
         if tests:
             features[folder.name] = [str(path.relative_to(root)) for path in tests]
-        elif strays:
-            untested.append(folder.name)
-    return features, untested
+    return features
 
 
 def pattern(text):
@@ -66,27 +68,28 @@ def pattern(text):
                               for p in parts), re.S)
 
 
-def read_map(worktree, features):
+def read_map(worktree):
+    """tests/features.json as { feature: patterns }, the patterns that affect nothing, and the folders that aren't features."""
     path = worktree / "tests/features.json"
     if not path.exists():
-        return {}, []
+        return {}, [], []
     try:
         given = json.loads(path.read_text())
     except ValueError as error:
         raise Problem(f"tests/features.json isn't valid JSON: {error}") from None
 
-    def patterns(value, where):
+    def texts(value, where):
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
-            raise Problem(f"tests/features.json: {where} must be a list of path patterns.")
-        return [pattern(item) for item in value]
+            raise Problem(f"tests/features.json: {where} must be a list of texts.")
+        return value
 
-    if not isinstance(given, dict) or set(given) - {"features", "affects_nothing"} or not isinstance(
+    if not isinstance(given, dict) or set(given) - {"features", "affects_nothing", "other_folders"} or not isinstance(
             given.get("features", {}), dict):
-        raise Problem('tests/features.json must be { "features": { "<feature>": [patterns] }, "affects_nothing": [patterns] }.')
-    if unknown := set(given.get("features", {})) - set(features):
-        raise Problem(f"tests/features.json names {sorted(unknown)[0]}, which has no tests in tests/{sorted(unknown)[0]}.")
-    return ({name: patterns(value, name) for name, value in given.get("features", {}).items()},
-            patterns(given.get("affects_nothing", []), "affects_nothing"))
+        raise Problem('tests/features.json must be { "features": { "<feature>": [patterns] }, "affects_nothing": [patterns], '
+                      '"other_folders": [names] }.')
+    return ({name: [pattern(item) for item in texts(value, name)] for name, value in given.get("features", {}).items()},
+            [pattern(item) for item in texts(given.get("affects_nothing", []), "affects_nothing")],
+            texts(given.get("other_folders", []), "other_folders"))
 
 
 def changed_files(worktree, base):
@@ -131,22 +134,37 @@ def affected(paths, features, links, nothing):
 
 
 def remove_run(run):
-    if containers := docker("ps", "-aq", "--filter", f"label={LABEL}={run}").split():
-        subprocess.run(["docker", "rm", "-fv", *containers], capture_output=True)
-    for network in docker("network", "ls", "-q", "--filter", f"label={LABEL}={run}").split():
-        subprocess.run(["docker", "network", "rm", network], capture_output=True)
+    """Removes a run's containers and network. Whether none is left."""
+    def left():
+        return (docker("ps", "-aq", "--filter", f"label={LABEL}={run}").split(),
+                docker("network", "ls", "-q", "--filter", f"label={LABEL}={run}").split())
+
+    try:
+        containers, networks = left()
+        if containers:
+            subprocess.run(["docker", "rm", "-fv", *containers], capture_output=True)
+        for network in networks:
+            subprocess.run(["docker", "network", "rm", network], capture_output=True)
+        return not (containers or networks) or left() == ([], [])
+    except RuntimeError:
+        return False
 
 
 def clear_dead_runs():
-    """A run holds a lock on its own file for as long as it lives. One that can be locked belongs to a run that died."""
+    """A run holds a lock on its own file for as long as it lives. One that can be locked belongs to a run that died.
+    The file stays until everything of the run's is gone, so a later run can try again."""
     for path in (CACHE / "runs").glob("moopa-test-*"):
-        with open(path) as file:
+        try:
+            file = open(path)
+        except FileNotFoundError:
+            continue  # Its own run, or another one, has just cleared it.
+        with file:
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 continue
-            remove_run(path.name)
-            path.unlink(missing_ok=True)
+            if remove_run(path.name):
+                path.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -164,9 +182,10 @@ def new_run():
         finally:
             for sign in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.signal(sign, signal.SIG_IGN)
-            if shutil.which("docker"):
-                remove_run(name)
-            path.unlink(missing_ok=True)
+            if remove_run(name):
+                path.unlink(missing_ok=True)
+            else:
+                print("Docker didn't remove everything this run made. The next run will try again.", file=sys.stderr)
 
 
 def default_jobs():
@@ -251,7 +270,7 @@ class Server:
                "--tmpfs", "/var/lib/postgresql:rw", "--shm-size", "256m", "-v", f"{CACHE}:/saved:ro",
                "--env-file", "/dev/stdin", self.database_image, "postgres", "-c", "max_connections=500",
                "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off", "-c", "jit=off",
-               "-c", "moopa.disposable=on",
+               "-c", "autovacuum=off", "-c", "moopa.disposable=on",
                data=f"POSTGRES_PASSWORD={self.password}\nPOSTGRES_INITDB_ARGS=-c fsync=off\n")
         # The image starts a temporary server first, which doesn't listen on an address.
         until = time.monotonic() + 60
@@ -293,6 +312,7 @@ class Server:
             if quiet(docker, "exec", self.run + "-db", "pg_restore", "-U", "postgres", "-j", "4", "--exit-on-error",
                      "-d", "template_schema", "/saved/" + saved.name) is not None:
                 saved.touch()
+                self.close_template()
                 return True
             saved.unlink(missing_ok=True)
             return self.make_schema(fresh=True)
@@ -312,7 +332,13 @@ class Server:
             draft.unlink(missing_ok=True)
         for old in sorted(CACHE.glob("*.dump"), key=lambda path: path.stat().st_mtime)[:-SAVED_SCHEMAS]:
             old.unlink(missing_ok=True)
+        self.close_template()
         return False
+
+    def close_template(self):
+        """A database can be copied only while nothing is connected to it."""
+        self.psql("""ALTER DATABASE template_schema ALLOW_CONNECTIONS false;
+            SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'template_schema';""")
 
     def schema_is_current(self):
         with self.copy() as database:
@@ -416,24 +442,52 @@ def where(path, label):
     return f"  (line {found[0]})" if len(found) == 1 else ""
 
 
-def run_script(worktree, test, timeout, running):
+class Scripts:
+    """The Node processes under way, each with whatever it started in a process group of its own."""
+
+    def __init__(self):
+        self.running, self.stopped, self.lock = set(), False, threading.Lock()
+
+    def start(self, *command, **options):
+        with self.lock:
+            if self.stopped:
+                raise KeyboardInterrupt
+            process = subprocess.Popen(command, start_new_session=True, **options)
+            self.running.add(process)
+            return process
+
+    def end(self, process):
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+    def finished(self, process):
+        self.end(process)  # What the test left running.
+        with self.lock:
+            self.running.discard(process)
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            for process in self.running:
+                self.end(process)
+
+
+def run_script(worktree, test, timeout, scripts):
     # Only what Node needs to start: a test never sees the project's or the person's settings.
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
     try:
-        process = subprocess.Popen(["node", "--test-reporter=tap", str(worktree / "tests" / test)], cwd=worktree, env=env,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   errors="replace")
+        process = scripts.start("node", "--test-reporter=tap", str(worktree / "tests" / test), cwd=worktree, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                errors="replace")
     except FileNotFoundError:
         raise Problem("Script tests need Node on PATH.") from None
-    running.add(process)
     try:
         output, errors = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
         return 0, [f"Still running after {timeout} seconds, so it was stopped."], []
     finally:
-        running.discard(process)
+        scripts.finished(process)
+        process.wait()
     counts = dict(re.findall(r"^# (tests|pass|skipped|todo) (\d+)$", output, re.M))
     tests = int(counts.get("tests", 0))
     problems = []
@@ -459,14 +513,14 @@ def run_all(worktree, tests, args):
     except (OSError, ValueError):
         times = {}
     key = lambda test: f"{worktree}/tests/{test}"  # noqa: E731
-    seed = args.random or secrets.randbelow(10 ** 6)
+    seed = secrets.randbelow(10 ** 6) if args.random in (None, NEW_SEED) else args.random
     random.Random(seed).shuffle(tests)
     if args.random is None:
         # The slowest first, so none is left running alone at the end. A new file may be slow.
         tests.sort(key=lambda test: -times.get(key(test), 1e6))
     else:
         print(f"Random order {seed}")
-    results, taken, stopping, running = {}, {}, threading.Event(), set()
+    results, taken, stopping, scripts = {}, {}, threading.Event(), Scripts()
     servers = [test for test in tests if test.endswith(".server.cfm")]
     ready = server = None
 
@@ -477,7 +531,7 @@ def run_all(worktree, tests, args):
         if test in servers:
             found = run_server(server, test, args.timeout)
         else:
-            found = run_script(worktree, test, args.timeout, running)
+            found = run_script(worktree, test, args.timeout, scripts)
         taken[test] = time.monotonic() - start
         results[test] = found
         checks, problems, _ = found
@@ -490,8 +544,7 @@ def run_all(worktree, tests, args):
         except BaseException:
             # The pool waits for its threads, so end what they are waiting for.
             stopping.set()
-            for process in list(running):
-                process.kill()
+            scripts.stop()
             if server:
                 remove_run(server.run)
             raise
@@ -519,6 +572,10 @@ def run_all(worktree, tests, args):
             finally:
                 server.stop_cleaning()
     else:
+        if any((CACHE / "runs").glob("moopa-test-*")):
+            with suppress(Problem):  # Without Docker there is nothing to clear, and scripts don't need it.
+                check_machine()
+                clear_dead_runs()
         with ThreadPoolExecutor(args.jobs) as pool:
             everything(pool, tests)
 
@@ -554,7 +611,7 @@ def parse(argv):
     parser.add_argument("--base", metavar="REF", help="with --changed, compare with this instead of origin's default branch")
     parser.add_argument("--list", action="store_true", help="print the tests that would run, and stop")
     parser.add_argument("--jobs", type=int, default=default_jobs(), help="files at once (default: %(default)s here)")
-    parser.add_argument("--random", type=int, nargs="?", const=0, metavar="SEED", help="run the files in a random order")
+    parser.add_argument("--random", type=int, nargs="?", const=NEW_SEED, metavar="SEED", help="run the files in a random order")
     parser.add_argument("--timeout", type=int, default=60, help="seconds a file may take (default: %(default)s)")
     args = parser.parse_args(argv)
     if bool(args.feature) + args.all + args.changed != 1:
@@ -567,12 +624,14 @@ def parse(argv):
 
 
 def choose(worktree, args):
-    features, untested = find_tests(worktree)
-    links, nothing = read_map(worktree, features)
+    links, nothing, other_folders = read_map(worktree)
+    features = find_tests(worktree, other_folders)
+    if unknown := sorted(set(links) - set(features)):
+        raise Problem(f"tests/features.json names {unknown[0]}, which has no tests in tests/{unknown[0]}.")
     if args.all:
         chosen = set(features)
-        if untested:
-            print("Not run, as they have no test this command knows: " + ", ".join(f"tests/{name}" for name in untested))
+        if other_folders:
+            print("Not run by this command: " + ", ".join(f"tests/{name}" for name in other_folders))
     elif args.changed:
         chosen, why = affected(changed_files(worktree, args.base), features, links, nothing)
         if why:

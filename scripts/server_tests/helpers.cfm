@@ -73,7 +73,7 @@
             }
         }
         for (var name in names) {
-            thread action="join" name="#name#" timeout="60000";
+            thread action="join" name="#name#";
             arrayAppend(results, cfthread[name].answer ?: { "error": "no answer from the thread" });
         }
         if (arrived != arguments.sends) throw(message = "together() started #arrived# of #arguments.sends# threads at once, so the race didn't happen.");
