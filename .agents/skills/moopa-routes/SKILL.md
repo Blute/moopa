@@ -47,6 +47,11 @@ Dynamic slugs like `[customer_id]` become `arguments.customer_id` in endpoint fu
 </cfcomponent>
 ```
 
+**Logic lives in the endpoint.** What several endpoints of the route share is a private function (`access="private"`) in the same
+file. It moves to a project library only when another route, another app or a job needs it, and never for a test
+([where logic goes](../../../docs/conventions.md#where-logic-goes)). A test calls the endpoint itself
+([permanent tests](../../../docs/testing.md#calling-an-endpoint)).
+
 **Important:** Always start with `open_to="security"` (sysadmin only) for new routes. This ensures the route is locked down by default until you explicitly grant broader access.
 
 ### Component Attributes
@@ -379,7 +384,8 @@ For routes with slugs like `[customer_id]`:
 
 Start with [adminList and its two dialogs](../moopa-components/SKILL.md#admin-list) for simple settings.
 Use a custom workflow when the task needs one. This example assumes a settings role allowed to manage
-all kinds. Enforce record scope in the business library for scoped data, including reads and deletes.
+all kinds. For scoped data, enforce who may see and change which records in every endpoint, reads and deletes
+included: in the route when only it needs the rule, in a project library when several routes do.
 Grant only the required endpoints. Supply a fresh route key and put the linked markup inside get().
 
 ```cfml

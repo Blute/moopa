@@ -4,7 +4,7 @@
 <cfif structIsEmpty(found.stRoute) OR NOT structKeyExists(found.stRoute.endpoints, attributes.endpoint)>
     <cfheader statuscode="404" /><cfcontent type="text/plain" reset="true" />Not found<cfabort />
 </cfif>
-<cfif NOT routes.checkAccess(found, attributes.endpoint)>
+<cfif NOT (attributes.ignore_security ?: false) AND NOT routes.checkAccess(found, attributes.endpoint)>
     <cfif application.lib.auth.isLoggedIn()>
         <cfheader statuscode="403" /><cfcontent type="text/plain" reset="true" />Forbidden<cfabort />
     </cfif>

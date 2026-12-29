@@ -1,6 +1,6 @@
 <!--- What every server test file can call. Listed in docs/testing.md. --->
 <cfscript>
-    variables.moopaTest = { "checks": 0 };
+    variables.moopaTest = { "checks": 0, "calling": false };
     variables.lib = application.lib;
 
     // Passes when ok is true. found is what to print when it isn't.
@@ -28,9 +28,83 @@
         try {
             arguments.call();
         } catch (any e) {
+            // A page would see a server error and not the message, so this isn't a refusal.
+            if (e.type == "moopa_test.endpoint_failed") rethrow;
             return len(e.message) ? e.message : "an error with no message";
         }
         return "";
+    }
+
+    // Calls an endpoint as a page does, and answers what the page would get. address is the page's, with any ?id= on it.
+    // as is the id of who is signed in, or an empty string for nobody. A refusal is thrown, for expectRefusal.
+    // Who may use the endpoint isn't checked here: that is mayUse.
+    function callEndpoint(required string address, required string endpoint, required string as, struct data = {}, boolean sysadmin = false) {
+        var call = arguments;
+        return _asRequest(arguments.address, arguments.endpoint, arguments.as, arguments.data, arguments.sysadmin, function(found) {
+            var content = "";
+            cfheader(statuscode = 200);
+            try {
+                content = _dispatch(call.endpoint);
+            } catch (any e) {
+                var at = arrayLen(e.tagContext ?: []) ? " (" & e.tagContext[1].template & ":" & e.tagContext[1].line & ")" : "";
+                throw(type = "moopa_test.endpoint_failed", message = "#call.endpoint# of #call.address# failed: " & e.message & " " & (e.detail ?: "") & at);
+            }
+            // What the page reads is JSON, so a struct goes through it too.
+            var answer = isSimpleValue(content) ? content : serializeJSON(content);
+            if (isJSON(answer)) answer = deserializeJSON(answer);
+            var status = getPageContext().getResponse().getStatus();
+            if (status >= 400) throw(type = "moopa_test.refused", errorcode = status, message = isStruct(answer) && len(answer.error ?: "") ? answer.error : "refused with status #status# and no message");
+            return answer;
+        });
+    }
+
+    // Whether Moopa's access check lets this person use the endpoint. It doesn't run it.
+    function mayUse(required string address, required string endpoint, required string as, boolean sysadmin = false) {
+        var call = arguments;
+        return _asRequest(arguments.address, arguments.endpoint, arguments.as, {}, arguments.sysadmin, function(found) {
+            return application.service.moo_route.checkAccess(found, call.endpoint);
+        });
+    }
+
+    // Runs work(found route) with the scopes a new request has, then puts back the ones there were.
+    function _asRequest(required string address, required string endpoint, required string as, required struct data, required boolean sysadmin, required function work) {
+        // The threads of together() share these scopes, so two calls at once would each see the other's.
+        var busy = false;
+        lock name="moopa_test_call" type="exclusive" timeout="10" {
+            busy = moopaTest.calling;
+            moopaTest.calling = true;
+        }
+        if (busy) throw(type = "moopa_test.endpoint_failed", message = "One endpoint at a time: a file has one request, url and session. For a race, let SQL be the other side.");
+        var was = { "request": structCopy(request), "url": structCopy(url), "auth": session.auth ?: "" };
+        try {
+            if (!structKeyExists(application, "stStaticRoutes")) application.service.moo_route.initializeRoutesIntoApplicationScope();
+            var route = listFirst(arguments.address, "?");
+            var found = application.service.moo_route.parseRoute(route);
+            if (structIsEmpty(found.stRoute) || !structKeyExists(found.stRoute.endpoints, arguments.endpoint)) {
+                throw(type = "moopa_test.endpoint_failed", message = "Hub has no endpoint #arguments.endpoint# at #route#");
+            }
+            structClear(request);
+            structClear(url);
+            structDelete(session, "auth");
+            if (len(arguments.as)) {
+                // The person was signed in already, as far as the page knows, so the sign-in history doesn't gain a row.
+                var signins = one("SELECT COALESCE(string_agg(id::text, ','), '') AS ids FROM moo_login_log").ids;
+                application.service.moo_profile.login(profile_id = arguments.as, auto_login = true, is_sysadmin = arguments.sysadmin);
+                queryExecute("DELETE FROM moo_login_log WHERE NOT (id::text = ANY (string_to_array(?, ',')))", [{ "value": signins, "cfsqltype": "varchar" }]);
+            }
+            url.route = route;
+            for (var pair in listToArray(listRest(arguments.address, "?"), "&")) url[urlDecode(listFirst(pair, "="))] = urlDecode(listRest(pair, "="));
+            request["data"] = duplicate(arguments.data);
+            return arguments.work(found);
+        } finally {
+            structClear(request);
+            structAppend(request, was.request);
+            structClear(url);
+            structAppend(url, was.url);
+            structDelete(session, "auth");
+            if (isStruct(was.auth)) session.auth = was.auth;
+            moopaTest.calling = false;
+        }
     }
 
     // The first row a statement answers. Each ? takes the next value, as text.
@@ -104,3 +178,10 @@
         systemOutput("MOOPA_TEST " & serializeJSON({ "event": "fail", "label": arguments.label, "expected": arguments.expected, "found": arguments.found }), true);
     }
 </cfscript>
+
+<!--- The project's own cf_route, as application.cfc calls it but for the access check. --->
+<cffunction name="_dispatch" returntype="any" output="false">
+    <cfargument name="endpoint" type="string" required="true" />
+    <cf_route route="#url.route#" endpoint="#arguments.endpoint#" returnContentVariable="routeContent" ignore_security="true" />
+    <cfreturn routeContent />
+</cffunction>

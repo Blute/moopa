@@ -15,6 +15,7 @@ Agents: read [AGENTS.md](AGENTS.md) first.
 - [End to end tests](docs/end-to-end-tests.md): plain steps a fresh agent follows in a real browser, when the user agrees.
 - [Disposable Hub verification](docs/disposable.md) runs synthetic scenarios in an isolated local database.
 - [Conventions](docs/conventions.md): how a Moopa project is built (routes, forms, tables, queries, design, the skills to use, running it locally), part of Moopa's layer of a project's rules. A project's `AGENTS.md` loads them and holds only its own rules and overrides.
+- [Decisions](docs/decisions/): why Moopa is the way it is, starting with [why logic stays in the endpoint](docs/decisions/logic-stays-in-the-endpoint.md).
 - [Project rules](docs/project-rules.md): how every Moopa project is worked on: the three layers of rules (Moopa's, the operator's, the project's), overrides, the floor rules no layer may override, and the rules for production, the database, secrets and git.
 - [Build](docs/build.md): what a running app is made of (the project's commit, the Moopa commit, the engine and when it started), shown on System → App Summary and answered as JSON at `/sysadmin/build/` to the project's bearer token. **Apps upgrading must sync and add `scripts/assert-moopa-commit.py` to their checks**; see its "Keeping the Moopa commit in step".
 - [Agent skills](docs/agent-skills.md): Moopa's skills for agents, and linking them into a project with `scripts/link-skills.sh`.
